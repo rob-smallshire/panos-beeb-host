@@ -33,6 +33,11 @@ if (bh_ram_banks() & BH_PRIVATE_RAM) {       /* a B+: 12 KB of private RAM at &8
 
 Link with `link NAME bh,PanosLib:pcc,panos,c,pas`. The interface is in [include/beebhost.h](include/beebhost.h).
 
+`beebsprites.h` builds on it: 12 by 12 pixel two-tone sprites at any pixel position, drawn by the host on the
+B+'s shadow MODE 1 screen with the screen saved under each one, and each redraw timed to keep out of the video
+beam's way. The technique, and the tank in the test, come from the game *Don't Dither!*. Eight sprites take about
+13 ms of the host's time a frame.
+
 This is early work, tested so far in emulation on a B+ and a B+ 128K. Next: allocating host memory, faster
 transfers, a MicroPython module on top, and other models of BBC Micro. The library is being shaped
 by a demonstration: sprites drawn by 6502 code in the host, moved by a MicroPython program on the 32016.
@@ -42,6 +47,7 @@ by a demonstration: sprites drawn by 6502 code in the host, moved by a MicroPyth
 | | |
 |---|---|
 | `include/beebhost.h` | the interface |
+| `include/beebsprites.h` | sprites on the B+'s shadow screen |
 | `src/` | the library; `core_code.c` is the 6502 core as data, made from `host/core.asm` |
 | `host/` | the 6502 code, for BeebAsm |
 | `tests/` | test programs, run on emulated Panos |
