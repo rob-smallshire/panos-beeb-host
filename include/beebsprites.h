@@ -30,11 +30,14 @@
 #define BS_ENOPRIVATE -10   /* no private RAM: this isn't a B+ */
 #define BS_ERANGE -11       /* a sprite, picture, colour or place out of range */
 
-#define BS_SPRITES 32
+#define BS_SPRITES 16
 #define BS_PICTURES 16
 #define BS_SIZE 12
 #define BS_MAX_X 307
 #define BS_MAX_Y 244
+#define BS_BULLETS 24
+#define BS_BULLET_MAX_X 318   /* bullets are 2 by 2 pixels */
+#define BS_BULLET_MAX_Y 254
 
 #define BS_SYNC 1           /* bs_update: wait for vertical sync, and keep each redraw out of the beam's way */
 
@@ -54,6 +57,7 @@ struct bs_target {
     int fields;             /* fields to get there in, 1 to 255; 0 for the number predicted */
     int hidden;             /* not zero to take the sprite off the screen */
     int jump;               /* not zero to put it there at once */
+    int vanish;             /* not zero to take it off the screen when it gets there */
 };
 
 struct bs_status {
@@ -65,6 +69,7 @@ struct bs_status {
     int field_time;         /* how long the last frame's moving and drawing took, in 256 us units (78 a field) */
     int field_longest;      /* and the longest */
     int deferred;           /* redraws left to the next field for want of time, modulo 256 */
+    long clock;             /* the host's clock, in centiseconds, at the moment of the counts (low 32 bits) */
 };
 
 /* Put the drawing code in the private RAM and set it up for the screen as it is now. 0, or a negative code. */
@@ -99,6 +104,12 @@ int bs_rate(int fields);
 /* Give COUNT sprites their targets. FLAGS: BS_TICK if they begin a tick of the simulation, which the host counts the
  * fields between: give it once a tick, on the first call if a tick takes more than one. 0, or a negative code. */
 int bs_target(const struct bs_target *targets, int count, int flags);
+
+/* Give COUNT bullets their targets, as bs_target does sprites: the same structure, with sprite the bullet's number,
+ * 0 to BS_BULLETS - 1, and picture its colour, 0 to 3. A bullet is a dot of 2 by 2 pixels, x from 0 to
+ * BS_BULLET_MAX_X and y from 0 to BS_BULLET_MAX_Y, drawn over the sprites, at about a seventh of the cost of one. At 25 frames a second the host has time for 8 moving sprites and about 12 moving bullets. One
+ * that flies until it hits something can be given its last target with vanish set. */
+int bs_bullets(const struct bs_target *bullets, int count, int flags);
 
 /* The host's counts. 0, or a negative code. */
 int bs_status(struct bs_status *status);

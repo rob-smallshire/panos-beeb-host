@@ -29,11 +29,12 @@
 \   &A009 forget: as if no sprite were drawn (after the screen is cleared)
 \   &A00C checksum: +5 the first page and +6 the page after the last, of the screen; sends back the sum of their
 \         bytes at +5 and +6
-\   &A00F targets: +5 the number of entries, 0 to 24, with bit 7 if they begin a new tick of the simulation; then 5
-\         bytes an entry:
-\           +0  the sprite, with bit 7 bit 8 of x, bit 6 to hide it, and bit 5 to put it there at once
+\   &A00F targets: +5 the number of entries, 0 to 24, with bit 7 if they begin a new tick of the simulation, and bit
+\         6 if the entries are for bullets, not sprites; then 5 bytes an entry:
+\           +0  the sprite or bullet, with bit 7 bit 8 of x, bit 6 to hide it, and bit 5 to put it there at once
 \           +1  x, +2 y, as for update
-\           +3  the picture (its frames are 4 * picture to 4 * picture + 3, for x's shift)
+\           +3  the picture (its frames are 4 * picture to 4 * picture + 3, for x's shift), or a bullet's colour, 0
+\               to 3; with bit 7 to hide it when it gets there
 \           +4  the number of fields to get there in, 1 to 255, or 0 for the number predicted
 \         The sprite moves from where it is now, in a straight line, by the same step each field. A sprite's first
 \         target puts it there at once.
@@ -42,7 +43,8 @@
 \   &A015 status: sends back +5 and +6 the fields counted, +7 fields skipped because a call was drawing, +8 fields
 \         missed because the last frame's drawing was still going (or "overruns"), +9 and +10 the predicted fields between ticks, in
 \         sixteenths, +11 the fields between the last two ticks, +12 how long the last field's work took and +13
-\         the longest, in 256-microsecond units (78 to a field), +14 redraws left to the next field for want of time
+\         the longest, in 256-microsecond units (78 to a field), +14 redraws left to the next field for want of time,
+\         +15 to +19 the MOS's clock, read at the same moment, in centiseconds
 \
 \ A frame starts no redraw within BUDGET_MARGIN units of the next frame's turn, so that it is done in time: what is
 \ left is marked late, and goes first next frame. Under load, then, some sprites are redrawn every other frame.
@@ -60,17 +62,30 @@
 \ keyboard and sound go on meanwhile; it saves the MOS's copy of the interrupted A (&FC), and the zero page it
 \ uses, and won't run twice at once. While update is drawing, field skips its turn.
 \
-\ Zero page: &78 to &8A. The core's &70 to &75 are kept. Field saves and restores what it uses.
+\ Bullets. There are BULLETS of them, moved towards their targets just as sprites are, but drawn as dots of 2 by 2
+\ pixels: about 0.35 ms each a frame, against 2.5 ms to redraw a sprite. Each frame begins by taking every bullet off the screen,
+\ in the reverse of the order they were drawn, and putting them back where they now are, in order. Then, before a
+\ sprite is redrawn, the bullets over its old or new place are lifted off the same way, and put back after; so the
+\ screen a sprite saves and restores never has a bullet in it. (A bullet that overlaps only one that is lifted, not
+\ the sprite, can leave a pixel or two wrong until it moves.)
+\
+\ Zero page: &78 to &8F. The core's &70 to &75 are kept. Field saves and restores what it uses.
 
 OSBYTE = &FFF4
+OSWORD = &FFF1
 USER_VIA_T2_LOW = &FE68
 USER_VIA_T2_HIGH = &FE69
 USER_VIA_ACR = &FE6B
 USER_VIA_IER = &FE6E
 
-SPRITES = 32
+SPRITES = 16
+BS_SIZE = 12                \ a sprite's width and height, in pixels
+BULLETS = 24
+OBJECTS = SPRITES + BULLETS \ things that move: sprites 0 to 31, then bullets
 FRAMES = 64                 \ 16 pictures of 4 frames, at &8000-&97FF
-SAVE_BUFFERS = &9800        \ 48 bytes a sprite, &9800-&9DFF
+SAVE_BUFFERS = &9800        \ 48 bytes a sprite, &9800-&9AFF; then the bullets' state, from &9B00
+line_lo = &9E00             \ each line's screen address, filled in by the 32016
+line_hi = &9F00
 SYSTEM_VIA_IFR = &FE4D
 MOS_A_COPY = &FC            \ where the MOS's interrupt handler keeps the interrupted A
 FRAME_PLANE = 48            \ bytes in a plane: 12 lines of 4
@@ -102,6 +117,16 @@ new_y = &88
 new_frame = &89
 sum = &89                   \ two bytes, for checksum (&89 and &8A)
 tmp = &8A
+\ bullets'
+mask0 = &7D                 \ over contrast and xor: the pixels in the bullet's first byte and its second
+mask1 = &7E
+fill = &8A                  \ the bullet's colour in every pixel of a byte
+lift_top = &8B              \ the lines and byte columns of a sprite's redraw, for lifting the bullets in it
+lift_bottom = &8C
+lift_left = &8D
+lift_right = &8E
+ZP_FIRST = &78              \ what field saves
+ZP_LAST = &8F
 \ targets' working space, over the drawing's, which field keeps
 target_x = &78              \ two bytes each: the target in sixteenths of a pixel
 target_y = &7A
@@ -159,13 +184,19 @@ ORG &A000
     LDA #&FF
     STA sprite_xor, X
     LDA #0
-    STA placed, X
-    STA shown, X
-    STA steps, X
     STA late, X
     INX
     CPX #SPRITES
     BNE init_loop
+    LDX #OBJECTS - 1
+    LDA #0
+.init_objects
+    STA placed, X
+    STA shown, X
+    STA steps, X
+    STA vanish, X
+    DEX
+    BPL init_objects
     LDA #0
     LDX #status_end - status_start - 1
 .init_status
@@ -187,6 +218,14 @@ ORG &A000
     STA drawn, X
     DEX
     BPL forget_loop
+    LDX #BULLETS - 1
+.forget_bullets
+    STA b_drawn, X
+    STA b_lifted, X
+    DEX
+    BPL forget_bullets
+    STA bullets_drawn
+    STA bullets_lifted
     PLP
     RTS
 
@@ -267,7 +306,7 @@ ORG &A000
     LDY entry_y
     LDA (block), Y
     STA new_flags
-    AND #SPRITES - 1
+    AND #&1F                \ the id
     STA sprite
     INY
     LDA (block), Y
@@ -301,6 +340,12 @@ ORG &A000
 
 \ targets: see the top.
 .targets
+    PHP                     \ interrupts on: OSWORD comes with them off, and dividing for 24 entries takes long
+    CLI                     \ enough to lose clock ticks; each entry is stored with them off
+    JSR targets_entries_all
+    PLP
+    RTS
+.targets_entries_all
     LDY #5
     LDA (block), Y
     STA flags
@@ -321,7 +366,12 @@ ORG &A000
     LDY entry_y
     LDA (block), Y
     STA new_flags
-    AND #SPRITES - 1
+    AND #&1F                \ the id
+    BIT flags
+    BVC targets_sprite
+    CLC
+    ADC #SPRITES            \ a bullet
+.targets_sprite
     STA sprite
     INY
     LDA (block), Y
@@ -476,7 +526,11 @@ ORG &A000
     LDA target_y + 1
     STA ty_hi, X
     LDA new_frame
+    AND #&7F
     STA picture, X
+    LDA new_frame
+    AND #&80
+    STA vanish, X
     LDA #1
     STA shown, X
     STA placed, X
@@ -619,6 +673,15 @@ ORG &A000
     INX
     CPX #status_end - status_start
     BNE status_loop
+    TYA                     \ and the MOS's clock, at the same moment, after them
+    CLC
+    ADC block
+    TAX
+    LDA block + 1
+    ADC #0
+    TAY
+    LDA #1
+    JSR OSWORD
     PLP
     RTS
 
@@ -653,12 +716,12 @@ ORG &A000
     STA SYSTEM_VIA_IFR
     LDA MOS_A_COPY
     PHA
-    LDX #&78                \ the zero page used here
+    LDX #ZP_FIRST           \ the zero page used here
 .field_save
     LDA 0, X
     PHA
     INX
-    CPX #&8B
+    CPX #ZP_LAST + 1
     BNE field_save
     PHP
     SEI
@@ -668,6 +731,7 @@ ORG &A000
     STA owed
     PLP
     CLI
+    JSR bullets_frame
     JSR step_and_collect
     JSR sort
     JSR draw_list
@@ -680,12 +744,12 @@ ORG &A000
     BCC field_timed
     STA field_longest
 .field_timed
-    LDX #&8A
+    LDX #ZP_LAST
 .field_restore
     PLA
     STA 0, X
     DEX
-    CPX #&77
+    CPX #ZP_FIRST - 1
     BNE field_restore
     PLA
     STA MOS_A_COPY
@@ -702,11 +766,16 @@ ORG &A000
     BNE collect_placed
     JMP collect_next
 .collect_placed
+    JSR step_object
+    JMP collect_still
+
+\ step_object: move object X the steps owed, towards its target.
+.step_object
     LDA to_step
     STA top                 \ the steps to take: one, or more after missed fields
-.collect_step
+.step_loop
     LDA steps, X
-    BEQ collect_still
+    BEQ step_done
     CLC
     LDA x16_lo, X
     ADC dx_lo, X
@@ -722,7 +791,7 @@ ORG &A000
     ADC dy_hi, X
     STA y16_hi, X
     DEC steps, X
-    BNE collect_stepped
+    BNE step_next
     LDA tx_lo, X            \ there: exactly
     STA x16_lo, X
     LDA tx_hi, X
@@ -731,10 +800,17 @@ ORG &A000
     STA y16_lo, X
     LDA ty_hi, X
     STA y16_hi, X
-    JMP collect_still
-.collect_stepped
+    LDA vanish, X
+    BEQ step_done
+    LDA #0
+    STA shown, X
+.step_done
+    RTS
+.step_next
     DEC top
-    BNE collect_step
+    BNE step_loop
+    RTS
+
 .collect_still
     LDA shown, X
     BNE collect_shown
@@ -906,14 +982,17 @@ ORG &A000
     JSR region
     JSR beam_clear
     BCC draw_list_later
+    JSR lift
     LDX sprite
     LDA drawn, X
     BEQ draw_list_draw
     JSR restore
 .draw_list_draw
     BIT new_flags
-    BVS draw_list_drawn
+    BVS draw_list_relay
     JSR save_and_draw
+.draw_list_relay
+    JSR relay
 .draw_list_drawn
     LDX sprite
     LDA #0
@@ -943,6 +1022,335 @@ ORG &A000
     CPY count
     BNE draw_list_late
     RTS
+
+\ bullets_frame: move the bullets, take them all off the screen, and put them back where they are now.
+.bullets_frame
+    LDX #OBJECTS - 1
+    LDA bullets_drawn
+    BNE bullets_erase
+.bullets_step_only
+    LDA placed, X
+    BEQ bullets_step_only_next
+    JSR step_object
+.bullets_step_only_next
+    DEX
+    CPX #SPRITES
+    BCS bullets_step_only
+    BCC bullets_drawing
+.bullets_erase
+    LDA b_drawn - SPRITES, X
+    BEQ bullets_erase_next
+    JSR erase_bullet
+.bullets_erase_next
+    LDA placed, X
+    BEQ bullets_erase_step
+    JSR step_object
+.bullets_erase_step
+    DEX
+    CPX #SPRITES
+    BCS bullets_erase
+.bullets_drawing
+    LDX #SPRITES
+.bullets_draw
+    LDA shown, X
+    BEQ bullets_draw_next
+    LDA y16_lo, X           \ the line: y16 / 16
+    LSR A
+    LSR A
+    LSR A
+    LSR A
+    STA tmp
+    LDA y16_hi, X
+    ASL A
+    ASL A
+    ASL A
+    ASL A
+    ORA tmp
+    STA b_line - SPRITES, X
+    LDA x16_lo, X           \ x16 / 16: the pixel in its byte, then the byte column
+    LSR A
+    LSR A
+    LSR A
+    LSR A
+    STA tmp
+    LDA x16_hi, X
+    ASL A
+    ASL A
+    ASL A
+    ASL A
+    ORA tmp                 \ x's low 8 bits
+    TAY
+    AND #3
+    STA b_pixel - SPRITES, X
+    TYA
+    LSR A
+    LSR A
+    STA tmp
+    LDA x16_hi, X
+    AND #&10                \ bit 8 of x: 64 columns
+    ASL A
+    ASL A
+    ORA tmp
+    STA b_column - SPRITES, X
+    JSR draw_bullet
+.bullets_draw_next
+    INX
+    CPX #OBJECTS
+    BNE bullets_draw
+    RTS
+
+\ draw_bullet: draw bullet X at its place (b_line, b_column, b_pixel), saving what is under it, and keeping the
+\ addresses of its two lines.
+.draw_bullet
+    LDY b_pixel - SPRITES, X
+    LDA bullet_mask0, Y
+    STA mask0
+    LDA bullet_mask1, Y
+    STA mask1
+    STA b_wide - SPRITES, X
+    LDY picture, X
+    LDA bullet_fill, Y
+    STA fill
+    LDA #0                      \ col8 = column * 8, columns 0 to 79
+    STA col8 + 1
+    LDA b_column - SPRITES, X
+    ASL A
+    ASL A
+    ROL col8 + 1                \ columns from 64 carry here
+    ASL A
+    ROL col8 + 1
+    STA col8
+    LDY b_line - SPRITES, X
+    LDA line_lo, Y
+    CLC
+    ADC col8
+    STA p
+    STA b_addr0_lo - SPRITES, X
+    LDA line_hi, Y
+    ADC col8 + 1
+    STA p + 1
+    STA b_addr0_hi - SPRITES, X
+    LDA line_lo + 1, Y
+    CLC
+    ADC col8
+    STA b_addr1_lo - SPRITES, X
+    LDA line_hi + 1, Y
+    ADC col8 + 1
+    STA b_addr1_hi - SPRITES, X
+    LDY #0
+    LDA (p), Y
+    STA b_save0 - SPRITES, X
+    EOR fill
+    AND mask0
+    EOR b_save0 - SPRITES, X
+    STA (p), Y
+    LDA mask1
+    BEQ draw_bullet_line
+    LDY #8
+    LDA (p), Y
+    STA b_save1 - SPRITES, X
+    EOR fill
+    AND mask1
+    EOR b_save1 - SPRITES, X
+    STA (p), Y
+.draw_bullet_line
+    LDA b_addr1_lo - SPRITES, X
+    STA p
+    LDA b_addr1_hi - SPRITES, X
+    STA p + 1
+    LDY #0
+    LDA (p), Y
+    STA b_save2 - SPRITES, X
+    EOR fill
+    AND mask0
+    EOR b_save2 - SPRITES, X
+    STA (p), Y
+    LDA mask1
+    BEQ draw_bullet_done
+    LDY #8
+    LDA (p), Y
+    STA b_save3 - SPRITES, X
+    EOR fill
+    AND mask1
+    EOR b_save3 - SPRITES, X
+    STA (p), Y
+.draw_bullet_done
+    LDA b_drawn - SPRITES, X
+    BNE draw_bullet_counted
+    INC bullets_drawn
+.draw_bullet_counted
+    LDA #1
+    STA b_drawn - SPRITES, X
+    RTS
+
+\ erase_bullet: put back what was under bullet X.
+.erase_bullet
+    LDA b_addr0_lo - SPRITES, X
+    STA p
+    LDA b_addr0_hi - SPRITES, X
+    STA p + 1
+    LDY #0
+    LDA b_save0 - SPRITES, X
+    STA (p), Y
+    LDA b_wide - SPRITES, X
+    BEQ erase_bullet_line
+    LDY #8
+    LDA b_save1 - SPRITES, X
+    STA (p), Y
+.erase_bullet_line
+    LDA b_addr1_lo - SPRITES, X
+    STA p
+    LDA b_addr1_hi - SPRITES, X
+    STA p + 1
+    LDY #0
+    LDA b_save2 - SPRITES, X
+    STA (p), Y
+    LDA b_wide - SPRITES, X
+    BEQ erase_bullet_done
+    LDY #8
+    LDA b_save3 - SPRITES, X
+    STA (p), Y
+.erase_bullet_done
+    LDA #0
+    STA b_drawn - SPRITES, X
+    DEC bullets_drawn
+    RTS
+
+\ lift: take off the bullets in the lines and byte columns of sprite `sprite`'s redraw, old place and new, in
+\ the reverse of the order they were drawn, marking them lifted.
+.lift
+    LDA bullets_drawn       \ none: nothing to do
+    BNE lift_some
+    RTS
+.lift_some
+    LDX sprite
+    LDA new_flags           \ the new place, unless it is being hidden
+    AND #&40
+    BNE lift_old_only
+    LDA new_y
+    STA lift_top
+    STA lift_bottom
+    LDA new_x               \ the byte column: x / 4, with bit 8 of x
+    LSR A
+    LSR A
+    BIT new_flags
+    BPL lift_new_column
+    ORA #&40
+.lift_new_column
+    STA lift_left
+    STA lift_right
+    LDA drawn, X
+    BEQ lift_extend
+    LDA sprite_y, X
+    CMP lift_top
+    BCS lift_old_lower
+    STA lift_top
+.lift_old_lower
+    CMP lift_bottom
+    BCC lift_old_column
+    STA lift_bottom
+.lift_old_column
+    JSR old_column
+    CMP lift_left
+    BCS lift_old_right
+    STA lift_left
+.lift_old_right
+    CMP lift_right
+    BCC lift_extend
+    STA lift_right
+    JMP lift_extend
+.lift_old_only
+    LDA drawn, X
+    BNE lift_old_place
+    RTS                     \ neither: nothing to lift
+.lift_old_place
+    LDA sprite_y, X
+    STA lift_top
+    STA lift_bottom
+    JSR old_column
+    STA lift_left
+    STA lift_right
+.lift_extend
+    LDA lift_bottom         \ the sprite's 12 lines and 4 byte columns
+    CLC
+    ADC #BS_SIZE - 1
+    STA lift_bottom
+    LDA lift_right
+    CLC
+    ADC #3
+    STA lift_right
+    LDX #OBJECTS - 1
+.lift_loop
+    LDA b_drawn - SPRITES, X
+    BEQ lift_next
+    LDA b_line - SPRITES, X \ the bullet's lines, line and line + 1, meet top to bottom?
+    CMP lift_bottom
+    BEQ lift_lines
+    BCS lift_next
+.lift_lines
+    CLC
+    ADC #1
+    CMP lift_top
+    BCC lift_next
+    LDA b_column - SPRITES, X   \ and its byte columns, column and column + 1, left to right?
+    CMP lift_right
+    BEQ lift_columns
+    BCS lift_next
+.lift_columns
+    CLC
+    ADC #1
+    CMP lift_left
+    BCC lift_next
+    JSR erase_bullet
+    LDA #1
+    STA b_lifted - SPRITES, X
+    INC bullets_lifted
+.lift_next
+    DEX
+    CPX #SPRITES
+    BCS lift_loop
+    RTS
+
+\ old_column: A = the byte column sprite X is drawn at, col8 / 8.
+.old_column
+    LDA sprite_col8_hi, X
+    ASL A
+    ASL A
+    ASL A
+    ASL A
+    ASL A
+    STA tmp
+    LDA sprite_col8_lo, X
+    LSR A
+    LSR A
+    LSR A
+    ORA tmp
+    RTS
+
+\ relay: put back the lifted bullets, in order.
+.relay
+    LDA bullets_lifted
+    BNE relay_some
+    RTS
+.relay_some
+    LDA #0
+    STA bullets_lifted
+    LDX #SPRITES
+.relay_loop
+    LDA b_lifted - SPRITES, X
+    BEQ relay_next
+    LDA #0
+    STA b_lifted - SPRITES, X
+    JSR draw_bullet
+.relay_next
+    INX
+    CPX #OBJECTS
+    BNE relay_loop
+    RTS
+
+.bullet_mask0       EQUB &CC, &66, &33, &11     \ two pixels from pixel 0, 1, 2 or 3 of a byte
+.bullet_mask1       EQUB &00, &00, &00, &88     \ and what spills into the next byte
+.bullet_fill        EQUB &00, &F0, &0F, &FF     \ colours 0 to 3 in every pixel
 
 \ region: the lines the redraw of sprite X touches, old and new, as beam units in top and bottom, with a unit's
 \ margin each side.
@@ -1073,8 +1481,8 @@ ORG &A000
     LDA sprite_y, X
     STA line
     LDX #0
-.restore_line
     JSR line_pointer
+.restore_line
     LDY #0
 .restore_load_0
     LDA &FFFF, X
@@ -1112,8 +1520,22 @@ ORG &A000
     STA (p), Y
     INX
     CPX #FRAME_PLANE
-    BNE restore_line
+    BEQ restore_done
+    JSR next_line
+    JMP restore_line
+.restore_done
     RTS
+
+\ next_line: p to the next line down, from `line`: the next byte within a character row, else from the table.
+.next_line
+    LDA line
+    AND #7
+    BEQ next_line_table
+    INC p                   \ a character row's 8 lines are in one aligned group of 8 bytes
+    INC line
+    RTS
+.next_line_table
+    JMP line_pointer
 
 \ save_and_draw: draw sprite `sprite` at the entry's place and frame, saving the screen under it first.
 .save_and_draw
@@ -1177,8 +1599,8 @@ ORG &A000
     LDA col8 + 1
     STA sprite_col8_hi, X
     LDX #0
-.draw_line
     JSR line_pointer
+.draw_line
     LDY #0
     LDA (p), Y
 .draw_save_0
@@ -1237,6 +1659,7 @@ ORG &A000
     INX
     CPX #FRAME_PLANE
     BEQ draw_done
+    JSR next_line
     JMP draw_line
 .draw_done
     RTS
@@ -1255,28 +1678,29 @@ ORG &A000
 .frame_lo           SKIP FRAMES
 .frame_hi           SKIP FRAMES
 \ Moving on its own
-.placed             SKIP SPRITES    \ given a target yet
-.shown              SKIP SPRITES
-.picture            SKIP SPRITES
-.steps              SKIP SPRITES    \ fields left to the target
-.x16_lo             SKIP SPRITES    \ where it is, in sixteenths of a pixel
-.x16_hi             SKIP SPRITES
-.y16_lo             SKIP SPRITES
-.y16_hi             SKIP SPRITES
-.dx_lo              SKIP SPRITES    \ its step each field
-.dx_hi              SKIP SPRITES
-.dy_lo              SKIP SPRITES
-.dy_hi              SKIP SPRITES
-.tx_lo              SKIP SPRITES    \ its target
-.tx_hi              SKIP SPRITES
-.ty_lo              SKIP SPRITES
-.ty_hi              SKIP SPRITES
+.placed             SKIP OBJECTS    \ given a target yet
+.shown              SKIP OBJECTS
+.picture            SKIP OBJECTS
+.steps              SKIP OBJECTS    \ fields left to the target
+.x16_lo             SKIP OBJECTS    \ where it is, in sixteenths of a pixel
+.x16_hi             SKIP OBJECTS
+.y16_lo             SKIP OBJECTS
+.y16_hi             SKIP OBJECTS
+.dx_lo              SKIP OBJECTS    \ its step each field
+.dx_hi              SKIP OBJECTS
+.dy_lo              SKIP OBJECTS
+.dy_hi              SKIP OBJECTS
+.tx_lo              SKIP OBJECTS    \ its target
+.tx_hi              SKIP OBJECTS
+.ty_lo              SKIP OBJECTS
+.ty_hi              SKIP OBJECTS
 .next_flags         SKIP SPRITES    \ what field will draw
 .next_x             SKIP SPRITES
 .next_y             SKIP SPRITES
 .next_frame         SKIP SPRITES
 .list_id            SKIP SPRITES
 .list_key           SKIP SPRITES
+.vanish             SKIP OBJECTS    \ to be hidden on getting there
 .late               SKIP SPRITES    \ left over by the last field
 .in_field           SKIP 1
 .rate               SKIP 1          \ fields a frame
@@ -1297,11 +1721,30 @@ ORG &A000
 .field_longest      SKIP 1          \ and the longest
 .deferred           SKIP 1          \ redraws left to the next field, for want of time
 .status_end
-ALIGN &100
-.line_lo            SKIP 256
-.line_hi            SKIP 256
 .end
 
 ASSERT end <= &B000
+
+\ The bullets' state, under the line tables
+ORG &9B00
+.bullets_data
+.b_drawn            SKIP BULLETS    \ each bullet as drawn: drawn at all
+.b_lifted           SKIP BULLETS    \ lifted off for a sprite's redraw
+.b_line             SKIP BULLETS
+.b_column           SKIP BULLETS    \ its byte column, x / 4
+.b_pixel            SKIP BULLETS    \ its first pixel in that byte, x AND 3
+.b_wide             SKIP BULLETS    \ over two bytes
+.b_addr0_lo         SKIP BULLETS    \ the screen addresses of its lines
+.b_addr0_hi         SKIP BULLETS
+.b_addr1_lo         SKIP BULLETS
+.b_addr1_hi         SKIP BULLETS
+.bullets_drawn      SKIP 1
+.bullets_lifted     SKIP 1
+.b_save0            SKIP BULLETS    \ what was under it: line 1, bytes 1 and 2; line 2, bytes 1 and 2
+.b_save1            SKIP BULLETS
+.b_save2            SKIP BULLETS
+.b_save3            SKIP BULLETS
+.bullets_end
+ASSERT bullets_end <= line_lo
 
 SAVE "sprites.bin", entry, code_end

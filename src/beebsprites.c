@@ -23,6 +23,7 @@
 #define HANDLER (VSYNC_CODE_BASE + 2)   /* host/vsync.asm: the EVNTV it replaced, then the handler */
 #define TARGET_ENTRIES 24   /* the most entries a targets call carries */
 #define TARGETS_TICK 0x80
+#define TARGETS_BULLETS 0x40
 
 #define FRAME_BYTES 96      /* the mask plane, then the select plane, 12 lines of 4 bytes each */
 #define FRAMES_ADDRESS 0x8000
@@ -300,30 +301,32 @@ void bs_stop(void) {
     bh_set_vector(EVNTV, evntv);
 }
 
-int bs_target(const struct bs_target *targets, int count, int flags) {
+/* Send targets for sprites, or for bullets */
+static int send_targets(const struct bs_target *targets, int count, int flags, int bullets) {
     const struct bs_target *target;
     unsigned char p[1 + TARGET_ENTRIES * 5];
     int i, j, n, status, first;
 
     for (i = 0; i < count; i++) {
         target = &targets[i];
-        if (target->sprite < 0 || target->sprite >= BS_SPRITES || target->picture < 0
-            || target->picture >= BS_PICTURES || target->fields < 0 || target->fields > 255
-            || (!target->hidden && (target->x < 0 || target->x > BS_MAX_X || target->y < 0 || target->y > BS_MAX_Y))) {
+        if (target->sprite < 0 || target->sprite >= (bullets ? BS_BULLETS : BS_SPRITES) || target->picture < 0
+            || target->picture >= (bullets ? 4 : BS_PICTURES) || target->fields < 0 || target->fields > 255
+            || (!target->hidden && (target->x < 0 || target->x > (bullets ? BS_BULLET_MAX_X : BS_MAX_X)
+                                    || target->y < 0 || target->y > (bullets ? BS_BULLET_MAX_Y : BS_MAX_Y)))) {
             return BS_ERANGE;
         }
     }
     first = 1;
     for (i = 0; i < count || first; i += n) {
         n = count - i < TARGET_ENTRIES ? count - i : TARGET_ENTRIES;
-        p[0] = n | ((flags & BS_TICK) && first ? TARGETS_TICK : 0);
+        p[0] = n | ((flags & BS_TICK) && first ? TARGETS_TICK : 0) | (bullets ? TARGETS_BULLETS : 0);
         for (j = 0; j < n; j++) {
             target = &targets[i + j];
             p[1 + j * 5] = target->sprite | (target->x & 0x100 ? 0x80 : 0) | (target->hidden ? 0x40 : 0)
                 | (target->jump ? 0x20 : 0);
             p[2 + j * 5] = target->x & 0xff;
             p[3 + j * 5] = target->y;
-            p[4 + j * 5] = target->picture;
+            p[4 + j * 5] = target->picture | (target->vanish ? 0x80 : 0);
             p[5 + j * 5] = target->fields;
         }
         status = bh_call_bank(BH_BANK_PRIVATE, CALL_TARGETS, p, 1 + n * 5, 0);
@@ -333,6 +336,14 @@ int bs_target(const struct bs_target *targets, int count, int flags) {
         first = 0;
     }
     return 0;
+}
+
+int bs_target(const struct bs_target *targets, int count, int flags) {
+    return send_targets(targets, count, flags, 0);
+}
+
+int bs_bullets(const struct bs_target *bullets, int count, int flags) {
+    return send_targets(bullets, count, flags, 1);
 }
 
 int bs_rate(int fields) {
@@ -345,8 +356,8 @@ int bs_rate(int fields) {
 }
 
 int bs_status(struct bs_status *status) {
-    unsigned char p[10];
-    int result = bh_call_bank(BH_BANK_PRIVATE, CALL_STATUS, p, 0, 10);
+    unsigned char p[15];
+    int result = bh_call_bank(BH_BANK_PRIVATE, CALL_STATUS, p, 0, 15);
     if (result < 0) {
         return result;
     }
@@ -358,5 +369,6 @@ int bs_status(struct bs_status *status) {
     status->field_time = p[7];
     status->field_longest = p[8];
     status->deferred = p[9];
+    status->clock = p[10] | (long)p[11] << 8 | (long)p[12] << 16 | (long)p[13] << 24;
     return 0;
 }

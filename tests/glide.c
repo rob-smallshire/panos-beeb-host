@@ -2,7 +2,7 @@
  * 32016 sends only once a tick. Eight tanks circle as in tests/sprites.c, but the 32016 sends their places 40 times
  * at one tick every 5 fields, then 20 times at one every 10, each target to be reached in the predicted number of
  * fields; the host's prediction should follow. Then 20 ticks at 50 frames a second, where 8 tanks don't fit and the
- * host defers some redraws. Checks that at 25 frames a second no frame was late or redraw deferred, that the host's clock
+ * host defers some redraws; then 20 ticks of 10 fields at 25 a second with 24 bullets flying through the tanks. Checks that at 25 frames a second no frame was late or redraw deferred, that the host's clock
  * kept time (interrupts stayed on while it drew), that hiding the tanks leaves the arena as it was, and that
  * bs_stop puts EVNTV back. */
 
@@ -118,6 +118,37 @@ static void place(int i) {
     targets[i].fields = 0;          /* as predicted */
     targets[i].hidden = 0;
     targets[i].jump = 0;
+    targets[i].vanish = 0;
+}
+
+/* Bullets: streams across the arena, left to right and right to left, each row at its own speed, through the
+ * tanks' circles; each comes round again from the far side */
+#define BULLETS 12
+static struct bs_target bullets[BULLETS];
+static int bullets_flying;
+static unsigned bullet_time;
+
+static int bullet_x(int b, unsigned time) {
+    int speed = 1 + b % 3;
+    int x = (int)((b * 37 + speed * (long)time) % (BS_BULLET_MAX_X + 1));
+    return b % 2 ? BS_BULLET_MAX_X - x : x;
+}
+
+static void bullets_on(unsigned fields) {
+    int b, x;
+    for (b = 0; b < BULLETS; b++) {
+        x = bullet_x(b, bullet_time + fields);
+        bullets[b].sprite = b;
+        bullets[b].y = 4 + b * 9;
+        bullets[b].picture = 1 + b % 3;
+        bullets[b].fields = fields;
+        bullets[b].hidden = 0;
+        bullets[b].vanish = 0;
+        /* come round again: put it there at once */
+        bullets[b].jump = b % 2 ? x > bullets[b].x : x < bullets[b].x;
+        bullets[b].x = x;
+    }
+    bullet_time += fields;
 }
 
 static unsigned fields_now(void) {
@@ -138,6 +169,13 @@ static void run(int ticks, int every) {
         if (bs_target(targets, TANKS, BS_TICK) < 0) {
             check(0, "bs_target");
             return;
+        }
+        if (bullets_flying) {
+            bullets_on(every);
+            if (bs_bullets(bullets, BULLETS, 0) < 0) {
+                check(0, "bs_bullets");
+                return;
+            }
         }
         next += every;
         while ((int)(fields_now() - next) < 0) {
@@ -189,8 +227,8 @@ int main(void) {
     while (fields_now() - fields < 50) {
     }
     t1 = centiseconds();
-    printf("     50 fields counted in %ld cs\n", t1 - t0);
-    check(t1 - t0 >= 98 && t1 - t0 <= 102, "the field count keeps time with the clock");
+    printf("     50 fields counted in %ld cs\n", (t1 - t0));
+    check((t1 - t0) >= 98 && (t1 - t0) <= 102, "the field count keeps time with the clock");
     bs_status(&before_status);
     printf("     with no sprites, a field's work: last %d, longest %d units\n", before_status.field_time,
            before_status.field_longest);
@@ -202,23 +240,22 @@ int main(void) {
     check(bs_target(targets, TANKS, BS_TICK) == 0, "bs_target: the tanks placed");
 
     bs_status(&before_status);
-    t0 = centiseconds();
     run(40, 5);             /* at 25 frames a second, the default */
     bs_status(&after_status);
     printf("     40 ticks of 5 fields: predicted %d.%02d fields, last %d\n", after_status.predicted / 16,
            after_status.predicted % 16 * 100 / 16, after_status.last_interval);
     check(after_status.predicted >= 5 * 16 - 4 && after_status.predicted <= 5 * 16 + 4, "the prediction is 5 fields");
     run(20, 10);
-    t1 = centiseconds();
     bs_status(&after_status);
     printf("     then 20 ticks of 10 fields: predicted %d.%02d fields, last %d\n", after_status.predicted / 16,
            after_status.predicted % 16 * 100 / 16, after_status.last_interval);
     check(after_status.predicted >= 10 * 16 - 8 && after_status.predicted <= 10 * 16 + 8,
           "the prediction followed, to 10 fields");
     fields = after_status.fields - before_status.fields;
-    printf("     %u fields in %ld cs; %d skipped, %d missed\n", fields, t1 - t0,
+    printf("     %u fields in %ld cs; %d skipped, %d missed\n", fields, (after_status.clock - before_status.clock),
            (after_status.skipped - before_status.skipped) & 0xff, (after_status.overruns - before_status.overruns) & 0xff);
-    check(t1 - t0 >= 2 * (long)fields - 4 && t1 - t0 <= 2 * (long)fields + 4,
+    check((after_status.clock - before_status.clock) >= 2 * (long)fields - 4
+          && (after_status.clock - before_status.clock) <= 2 * (long)fields + 4,
           "the host's clock kept time while the host drew (interrupts on)");
     printf("     a field's work: last %d, longest %d units of 256 us (78 to a field); %d redraws deferred\n",
            after_status.field_time, after_status.field_longest, (after_status.deferred - before_status.deferred) & 0xff);
@@ -229,25 +266,45 @@ int main(void) {
     /* At 50 frames a second, 8 tanks don't quite fit: the host defers some redraws, but keeps time */
     check(bs_rate(1) == 0, "bs_rate(1)");
     bs_status(&before_status);
-    t0 = centiseconds();
     run(20, 5);
-    t1 = centiseconds();
     bs_status(&after_status);
     fields = after_status.fields - before_status.fields;
-    printf("     at 50 a second, %u fields in %ld cs: %d frames late, %d redraws deferred\n", fields, t1 - t0,
+    printf("     at 50 a second, %u fields in %ld cs: %d frames late, %d redraws deferred\n", fields, (after_status.clock - before_status.clock),
            (after_status.overruns - before_status.overruns) & 0xff,
            (after_status.deferred - before_status.deferred) & 0xff);
-    /* Loose: with the host this busy, its foreground answers the Tube late, so the reads of the field count and the
-     * clock are apart by up to a few fields */
-    check(t1 - t0 >= 2 * (long)fields - 12 && t1 - t0 <= 2 * (long)fields + 12, "and the host's clock kept time");
+    check((after_status.clock - before_status.clock) >= 2 * (long)fields - 4
+          && (after_status.clock - before_status.clock) <= 2 * (long)fields + 4, "and the host's clock kept time");
     check(bs_rate(2) == 0, "bs_rate(2)");
+
+    /* And with 24 bullets flying through them, at 25 frames a second */
+    bullets_on(0);
+    check(bs_bullets(bullets, BULLETS, 0) == 0, "bs_bullets: the bullets placed");
+    bullets_flying = 1;
+    bs_status(&before_status);
+    run(20, 10);            /* a call for 24 moving bullets takes about 80 ms: ticks of 5 fields are too short */
+    bs_status(&after_status);
+    fields = after_status.fields - before_status.fields;
+    printf("     with %d bullets, %u fields in %ld cs: %d frames late, %d redraws deferred\n", BULLETS, fields,
+           (after_status.clock - before_status.clock), (after_status.overruns - before_status.overruns) & 0xff,
+           (after_status.deferred - before_status.deferred) & 0xff);
+    printf("     a frame's work: last %d units of 256 us\n", after_status.field_time);
+    check(after_status.overruns == before_status.overruns, "with bullets, no frame late");
+    check(after_status.deferred == before_status.deferred, "with bullets, no redraw deferred");
+    check((after_status.clock - before_status.clock) >= 2 * (long)fields - 4
+          && (after_status.clock - before_status.clock) <= 2 * (long)fields + 4,
+          "with bullets, the host's clock kept time");
+    bullets_flying = 0;
+    for (i = 0; i < BULLETS; i++) {
+        bullets[i].hidden = 1;
+    }
+    check(bs_bullets(bullets, BULLETS, 0) == 0, "bs_bullets: the bullets hidden");
 
     for (i = 0; i < TANKS; i++) {
         targets[i].hidden = 1;
     }
     check(bs_target(targets, TANKS, 0) == 0, "bs_target: the tanks hidden");
     fields = fields_now();
-    while (fields_now() - fields < 5) {
+    while (fields_now() - fields < 10) {
     }
     after = bs_checksum(ARENA_START, ARENA_END);
     bs_status(&after_status);
@@ -260,6 +317,11 @@ int main(void) {
         targets[i].jump = 1;
     }
     check(bs_target(targets, TANKS, 0) == 0, "bs_target: the tanks back");
+    for (i = 0; i < BULLETS; i++) {
+        bullets[i].hidden = 0;
+        bullets[i].jump = 1;
+    }
+    check(bs_bullets(bullets, BULLETS, 0) == 0, "bs_bullets: the bullets back, for the picture");
     fields = fields_now();
     while (fields_now() - fields < 5) {
     }
