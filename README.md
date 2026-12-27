@@ -4,11 +4,15 @@ A C library for Acorn Panos programs, on the BBC Micro's 32016 Second Processor,
 the BBC Micro host and calls it. A Panos program can then give the host's 6502 work of its own, such as drawing,
 sound, or a faster way across the Tube than the operating system's calls.
 
-The library installs a small core of 6502 code in the host. The core answers OSWORD &E0 to &E4 through the host's
-USERV, and passes any other user OSWORD on to whatever handled it before. Through the core the library:
+The library installs a small core of 6502 code in the host, in page &0A. The core answers OSWORD &E0 to &E5
+through the host's USERV, and passes any other user OSWORD on to whatever handled it before. Through the core the
+library:
 
-- reads and writes host memory, 124 bytes a call: about 27 KB/s at 6 MHz;
-- calls 6502 routines in the host with up to 124 bytes of parameters each way;
+- reads and writes host memory, 123 bytes a call: about 25 KB/s at 6 MHz;
+- does the same in a sideways RAM bank, or the private RAM of the B+, paged in for the call and out after;
+- calls 6502 routines in the host, in main memory or in a bank, with up to 123 bytes of parameters each way;
+- runs short routines sent with the call itself, without putting them anywhere in the host;
+- finds which banks are RAM, and which hold ROMs;
 - runs OSBYTE on the host itself, without the second processor's own answers.
 
 It puts USERV back when the program ends.
@@ -20,12 +24,17 @@ bh_open();                                   /* install the core */
 bh_osbyte(0x83, 0, 0, &x, &y, NULL);         /* the host's OSHWM: free memory starts there */
 bh_write(0x2500, code, sizeof code);         /* put a routine there */
 bh_call(0x2500, parameters, 8, 2);           /* and call it */
+
+if (bh_ram_banks() & BH_PRIVATE_RAM) {       /* a B+: 12 KB of private RAM at &8000-&AFFF */
+    bh_write_bank(BH_BANK_PRIVATE, 0xA000, more_code, sizeof more_code);
+    bh_call_bank(BH_BANK_PRIVATE, 0xA000, parameters, 8, 0);
+}
 ```
 
 Link with `link NAME bh,PanosLib:pcc,panos,c,pas`. The interface is in [include/beebhost.h](include/beebhost.h).
 
-This is early work. Next: a survey of what host memory is free (main memory, shadow RAM, the B+'s private RAM and
-sideways RAM banks), allocating it, faster transfers, and a MicroPython module on top. The library is being shaped
+This is early work, tested so far in emulation on a B+ and a B+ 128K. Next: allocating host memory, faster
+transfers, a MicroPython module on top, and other models of BBC Micro. The library is being shaped
 by a demonstration: sprites drawn by 6502 code in the host, moved by a MicroPython program on the 32016.
 
 ## What is where
@@ -48,7 +57,8 @@ You need [PCC for Panos](https://github.com/rob-smallshire/panos-pcc-ns32k) (`to
 
 ```sh
 uv sync
-uv run python tools/panos-run.py           # every test, in emulation
+uv run python tools/panos-run.py           # every test, in emulation, on a B+
+uv run python tools/panos-run.py --model model-b-plus-128k    # on a B+ 128K, with sideways RAM
 uv run python tools/assemble-host.py       # after changing host/*.asm
 ```
 

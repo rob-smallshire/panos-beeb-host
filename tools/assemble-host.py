@@ -25,9 +25,15 @@ CORE_DEFINES = """#define BH_CORE_BASE CORE_CODE_BASE
 #define BH_CORE_LENGTH CORE_CODE_LENGTH
 #define BH_CORE_OLD_USERV 3        /* offset of the USERV that the core replaced */
 #define BH_CORE_SIGNATURE 5        /* offset of 'B', 'H' and the version */
-#define BH_CORE_VERSION 1
+#define BH_CORE_VERSION {version}
 #define bh_core_code core_code
 """
+
+
+def core_version():
+    """The VERSION that host/core.asm sets, which the core answers with"""
+    match = re.search(r"^VERSION = (\d+)", (ROOT_DIRPATH / "host" / "core.asm").read_text(), re.MULTILINE)
+    return int(match.group(1))
 
 
 def assemble(asm_filepath):
@@ -62,7 +68,7 @@ def as_c(name, code, base, asm_relpath):
               f"#define {macro}_CODE_BASE 0x{base:04x}\n"
               f"#define {macro}_CODE_LENGTH {len(code)}\n\n"
               f"extern const unsigned char {name}_code[{len(code)}];\n\n"
-              + (CORE_DEFINES + "\n" if name == "core" else "") + "#endif\n")
+              + (CORE_DEFINES.format(version=core_version()) + "\n" if name == "core" else "") + "#endif\n")
     return source, header
 
 

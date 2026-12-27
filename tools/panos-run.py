@@ -5,7 +5,8 @@
 
 Each test prints a line per check, "ok" or "FAIL", and ends with "ok: 0 failures". This exits non-zero if any test
 fails to link, prints FAIL, or doesn't finish. A picture of the screen as each test ends is
-saved as build/panos-run/NAME.png. The library is linked as bh-lib, the AOF objects of src/ joined, as
+saved as build/panos-run/NAME.png. --model runs the machine as another model of B+, model-b-plus-128k for one with
+sideways RAM, from the same preset. The library is linked as bh-lib, the AOF objects of src/ joined, as
 PCC's own library is made. Work goes to build/panos-run.
 
 PCC is the command that PANOS_PCC names, else a local build in ~/Code/panos-pcc-ns32k, else a release unpacked
@@ -14,6 +15,7 @@ under tools/pcc by tools/fetch-pcc.sh.
 
 import argparse
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -44,8 +46,9 @@ def compile_c(pcc_filepath, source_filepath, out_dirpath):
     return object_filepath
 
 
-def make_disc(work_dirpath, pcc_filepath, library, tests):
-    """Beebium's Panos hard disc, with PCC's library, this library as work.bh-lib, and each test as work.NAME-aof"""
+def make_disc(work_dirpath, pcc_filepath, library, tests, model):
+    """Beebium's Panos hard disc, with PCC's library, this library as work.bh-lib, and each test as work.NAME-aof.
+    Gives the preset to start: Beebium's own, or for another MODEL a copy of it that names that model."""
     import beebium.server
     from oaknut.adfs import ADFS
 
@@ -54,6 +57,17 @@ def make_disc(work_dirpath, pcc_filepath, library, tests):
         for name in preset.namelist():
             if Path(name).suffix in (".dat", ".dsc"):
                 (work_dirpath / ("disc" + Path(name).suffix)).write_bytes(preset.read(name))
+        settings = json.loads(preset.read("preset.json"))
+    if model is None:
+        start_preset = PRESET
+    else:
+        settings["model"] = model
+        settings["name"] = settings["name"].replace("Model B+", f"Model B+ ({model})")
+        for extension in settings.get("extensions", []):
+            if extension.get("name") == "scsi-hard-disc":
+                extension["config"]["image"] = str(work_dirpath / "disc.dat")
+        start_preset = str(work_dirpath / "preset.json")
+        Path(start_preset).write_text(json.dumps(settings, indent=2))
     pcc_library_filepath = Path(subprocess.run([str(pcc_filepath), "--library"], capture_output=True, text=True,
                                                check=True).stdout.strip())
     with ADFS.from_file(work_dirpath / "disc.dat") as disc:
@@ -71,6 +85,7 @@ def make_disc(work_dirpath, pcc_filepath, library, tests):
         put("work.bh-lib", library)
         for name, object_filepath in tests.items():
             put(f"work.{name}-aof", object_filepath.read_bytes())
+    return start_preset
 
 
 def main():
@@ -78,6 +93,7 @@ def main():
     parser.add_argument("tests", nargs="*", type=Path)
     parser.add_argument("--speed", default="50", help="emulated speed, times the real machine's")
     parser.add_argument("--timeout", type=float, default=600, help="emulated seconds for each test")
+    parser.add_argument("--model", help="the Beebium model to run, if not the preset's: model-b-plus-128k")
     arguments = parser.parse_args()
 
     pcc_filepath = find_pcc()
@@ -96,11 +112,11 @@ def main():
     # Panos names: at most 10 characters, letters and digits
     tests = {path.stem.replace("_", "")[:10]: compile_c(pcc_filepath, path.resolve(), objects_dirpath)
              for path in test_filepaths}
-    make_disc(work_dirpath, pcc_filepath, library, tests)
+    start_preset = make_disc(work_dirpath, pcc_filepath, library, tests, arguments.model)
 
     os.environ["BEEBIUM_CONSOLE_DIRPATH"] = str(work_dirpath / "console")
     from beebium.console.session import Console
-    console = Console.launch("panos-beeb-host", preset=PRESET, server_args=[
+    console = Console.launch("panos-beeb-host", model=arguments.model, preset=start_preset, server_args=[
         "--speed", arguments.speed, "--scsi-hdd", f"id=disc:image={work_dirpath / 'disc.dat'}"])
     failed = []
     try:

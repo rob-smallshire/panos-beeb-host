@@ -1,6 +1,6 @@
 \ The shadow probe's code for &A000, in the B+'s private RAM (tests/shadow.c). If code there reaches the shadow
 \ screen, as the MOS's VDU code at &C000-&DFFF does, these write and read the screen while main memory's &3000 is
-\ left alone. Called from call_private in shadow_main.asm, with X and Y pointing at the block.
+\ left alone. Called through the core with the private RAM paged in, with X and Y pointing at the block.
 
 block = &70
 
@@ -20,16 +20,16 @@ ORG &A000
     BNE write_loop
     RTS
 
-\ read_shadow: the first 64 bytes from &3000 into +4 onwards.
+\ read_shadow: the first 64 bytes from &3000 into +5 onwards.
 .read_shadow
     LDX #0
-    LDY #4
+    LDY #5
 .read_loop
     LDA &3000, X
     STA (block), Y
     INX
     INY
-    CPY #4 + 64
+    CPY #5 + 64
     BNE read_loop
     RTS
 .end

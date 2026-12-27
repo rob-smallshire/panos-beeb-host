@@ -6,6 +6,7 @@
 
 #include "beebhost.h"
 #include "core_code.h"
+#include "survey_code.h"
 
 #define USERV 0x0200
 
@@ -14,12 +15,18 @@
 #define CALL_READ 0xE2
 #define CALL_CALL 0xE3
 #define CALL_OSBYTE 0xE4
+#define CALL_RUN 0xE5
 
-#define HEADER 4            /* the lengths and the address, before a call's own bytes */
+#define HEADER 5            /* the lengths, the address and the bank, before a call's own bytes */
+#define RUN_HEADER 2        /* the lengths, before the code that bh_run sends */
+
+#define SURVEY_RESULTS 18   /* what the survey sends back: see host/survey.asm */
+#define SURVEY_PRIVATE 16
+#define SURVEY_BANK_0 17
 
 static int open_now;
 static int exit_registered;
-static unsigned char block[HEADER + BH_CALL_MAX];
+static unsigned char block[128];
 
 int bh_peek(unsigned address) {
     unsigned char b[5];
@@ -51,9 +58,10 @@ static int core_call(unsigned number, unsigned send, unsigned receive) {
     return OSWord(number, block) < 0 ? BH_EOS : 0;
 }
 
-static void set_address(unsigned address) {
+static void set_address(int bank, unsigned address) {
     block[2] = address & 0xff;
     block[3] = (address >> 8) & 0xff;
+    block[4] = bank & 0xff;     /* BH_BANK_NONE is &FF */
 }
 
 /* Whether the core answers at BH_CORE_BASE, with this version */
@@ -143,13 +151,13 @@ void bh_close(void) {
     }
 }
 
-int bh_write(unsigned address, const void *data, unsigned length) {
+int bh_write_bank(int bank, unsigned address, const void *data, unsigned length) {
     const unsigned char *bytes = data;
     unsigned n;
     int status = bh_open();
     while (status == 0 && length > 0) {
         n = length < BH_CALL_MAX ? length : BH_CALL_MAX;
-        set_address(address);
+        set_address(bank, address);
         memcpy(block + HEADER, bytes, n);
         status = core_call(CALL_WRITE, HEADER + n, 2);
         address += n;
@@ -159,13 +167,13 @@ int bh_write(unsigned address, const void *data, unsigned length) {
     return status;
 }
 
-int bh_read(unsigned address, void *data, unsigned length) {
+int bh_read_bank(int bank, unsigned address, void *data, unsigned length) {
     unsigned char *bytes = data;
     unsigned n;
     int status = bh_open();
     while (status == 0 && length > 0) {
         n = length < BH_CALL_MAX ? length : BH_CALL_MAX;
-        set_address(address);
+        set_address(bank, address);
         status = core_call(CALL_READ, HEADER, HEADER + n);
         if (status == 0) {
             memcpy(bytes, block + HEADER, n);
@@ -177,7 +185,15 @@ int bh_read(unsigned address, void *data, unsigned length) {
     return status;
 }
 
-int bh_call(unsigned address, void *parameters, unsigned send, unsigned receive) {
+int bh_write(unsigned address, const void *data, unsigned length) {
+    return bh_write_bank(BH_BANK_NONE, address, data, length);
+}
+
+int bh_read(unsigned address, void *data, unsigned length) {
+    return bh_read_bank(BH_BANK_NONE, address, data, length);
+}
+
+int bh_call_bank(int bank, unsigned address, void *parameters, unsigned send, unsigned receive) {
     int status;
     if (send > BH_CALL_MAX || receive > BH_CALL_MAX) {
         return BH_ELENGTH;
@@ -186,13 +202,65 @@ int bh_call(unsigned address, void *parameters, unsigned send, unsigned receive)
     if (status < 0) {
         return status;
     }
-    set_address(address);
+    set_address(bank, address);
     memcpy(block + HEADER, parameters, send);
     status = core_call(CALL_CALL, HEADER + send, HEADER + receive);
     if (status == 0) {
         memcpy(parameters, block + HEADER, receive);
     }
     return status;
+}
+
+int bh_call(unsigned address, void *parameters, unsigned send, unsigned receive) {
+    return bh_call_bank(BH_BANK_NONE, address, parameters, send, receive);
+}
+
+int bh_run(const void *code, unsigned length, void *results, unsigned receive) {
+    int status;
+    if (length + receive > BH_RUN_MAX) {
+        return BH_ELENGTH;
+    }
+    status = bh_open();
+    if (status < 0) {
+        return status;
+    }
+    memcpy(block + RUN_HEADER, code, length);
+    status = core_call(CALL_RUN, RUN_HEADER + length, RUN_HEADER + length + receive);
+    if (status == 0) {
+        memcpy(results, block + RUN_HEADER + length, receive);
+    }
+    return status;
+}
+
+long bh_ram_banks(void) {
+    unsigned char results[SURVEY_RESULTS];
+    long banks = 0;
+    int bank, status;
+    status = bh_run(survey_code, SURVEY_CODE_LENGTH, results, SURVEY_RESULTS);
+    if (status < 0) {
+        return status;
+    }
+    for (bank = 0; bank < 16; bank++) {
+        if (results[bank] == bank) {
+            banks |= 1L << bank;
+        }
+    }
+    if (results[SURVEY_PRIVATE] == (results[SURVEY_BANK_0] ^ 0xff)) {
+        banks |= BH_PRIVATE_RAM;
+    }
+    return banks;
+}
+
+int bh_bank_has_rom(int bank) {
+    unsigned char header[8], copyright[4];
+    int status = bh_read_bank(bank, 0x8000, header, sizeof header);
+    if (status == 0) {
+        status = bh_read_bank(bank, 0x8000 + header[7], copyright, sizeof copyright);
+    }
+    if (status < 0) {
+        return status;
+    }
+    return copyright[0] == 0 && copyright[1] == '(' && copyright[2] == 'C' && copyright[3] == ')';
 }
 
 int bh_osbyte(int a, int x, int y, int *x_out, int *y_out, int *carry_out) {

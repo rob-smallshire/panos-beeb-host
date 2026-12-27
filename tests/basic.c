@@ -1,4 +1,4 @@
-/* The library's basic calls, against the host: install, OSBYTE, write and read, call, close and reopen. Prints a
+/* The library's basic calls, against the host: install, OSBYTE, write and read, call and run, close and reopen. Prints a
  * line for each check, "ok" or "FAIL", and the speeds. */
 
 #include <panos.h>
@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "beebhost.h"
+#include "sum_code.c"
 
 static int failures;
 
@@ -22,13 +23,6 @@ static long centiseconds(void) {
     OSWord(1, b);
     return b[0] | (long)b[1] << 8 | (long)b[2] << 16;
 }
-
-/* Adds up the bytes of its parameters and gives the sum, low byte first (assembled with BeebAsm, at any address) */
-static const unsigned char sum_routine[] = {
-    0x86, 0x70, 0x84, 0x71, 0xa0, 0x00, 0xb1, 0x70, 0x85, 0x74, 0xa9, 0x00, 0x85, 0x72, 0x85, 0x73, 0xa0, 0x04,
-    0xc4, 0x74, 0xb0, 0x0e, 0xb1, 0x70, 0x18, 0x65, 0x72, 0x85, 0x72, 0x90, 0x02, 0xe6, 0x73, 0xc8, 0xd0, 0xee,
-    0xa0, 0x04, 0xa5, 0x72, 0x91, 0x70, 0xc8, 0xa5, 0x73, 0x91, 0x70, 0x60,
-};
 
 static unsigned char out[4096], in[4096];
 
@@ -71,7 +65,7 @@ int main(void) {
     check(memcmp(out, in, sizeof out) == 0, "what was read is what was written");
     check(bh_peek(oshwm + 1000) == out[1000], "bh_peek agrees");
 
-    check(bh_write(oshwm + 0x1000, sum_routine, sizeof sum_routine) == 0, "the sum routine written");
+    check(bh_write(oshwm + 0x1000, sum_code, SUM_CODE_LENGTH) == 0, "the sum routine written");
     sum = 0;
     for (i = 0; i < 100; i++) {
         parameters[i] = i;
@@ -80,7 +74,16 @@ int main(void) {
     check(bh_call(oshwm + 0x1000, parameters, 100, 2) == 0, "bh_call");
     check((parameters[0] | parameters[1] << 8) == sum, "the routine's sum of 0 to 99");
     printf("     sum %u, expected %u\n", parameters[0] | parameters[1] << 8, sum);
+    check(bh_call(oshwm + 0x1000, parameters, BH_CALL_MAX, 2) == 0, "a call of BH_CALL_MAX bytes");
     check(bh_call(oshwm + 0x1000, parameters, BH_CALL_MAX + 1, 2) == BH_ELENGTH, "too long a call is refused");
+
+    /* LDY #2+7: LDA #&5A: STA (&70),Y: RTS, run in the block at +2, leaves &5A just after its 7 bytes */
+    {
+        static const unsigned char code[] = { 0xa0, 0x09, 0xa9, 0x5a, 0x91, 0x70, 0x60 };
+        unsigned char result[1] = { 0 };
+        check(bh_run(code, sizeof code, result, 1) == 0 && result[0] == 0x5a, "bh_run: code run in the block");
+        check(bh_run(code, sizeof code, result, BH_RUN_MAX) == BH_ELENGTH, "too long a run is refused");
+    }
 
     bh_close();
     check((bh_peek(0x200) | bh_peek(0x201) << 8) == old_userv, "bh_close puts USERV back");
