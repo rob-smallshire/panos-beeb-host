@@ -69,6 +69,10 @@ int bh_run(const void *code, unsigned length, void *results, unsigned receive);
  * Y and the carry flag through the pointers, any of which may be null. 0, or a BH_E... code. */
 int bh_osbyte(int a, int x, int y, int *x_out, int *y_out, int *carry_out);
 
+/* Set the two-byte vector at ADDRESS, such as EVNTV at &0220, to VALUE, with interrupts off between the bytes so
+ * that nothing calls it half made. 0, or a BH_E... code. */
+int bh_set_vector(unsigned address, unsigned value);
+
 /* Which banks are RAM: bit N for sideways bank N, and BH_PRIVATE_RAM if there is private RAM. It tries a byte in
  * each bank, &8FFE, and puts it back, with interrupts off meanwhile. A bank seen again as another (on a machine that
  * decodes fewer than 16 banks) counts once, as the highest. RAM that holds a ROM's image counts too, and so does

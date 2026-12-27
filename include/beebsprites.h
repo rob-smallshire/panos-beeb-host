@@ -13,6 +13,13 @@
  * the screen where it goes and draws it there. With BS_SYNC it first waits for the next vertical sync, then draws
  * each sprite when the video beam won't reach it meanwhile, so sprites never flicker. Sprites must not overlap.
  *
+ * Or the host can move them on its own: after bs_start, each vertical sync it moves every sprite a step towards the
+ * target bs_target last gave it, and redraws what changed, racing the beam as bs_update does. The 32016 then only
+ * says where each sprite should be, and in how many fields, whenever it likes; the host's display goes on at 50
+ * fields a second however slowly the 32016 sends. The host also counts the fields between ticks (bs_target calls
+ * with BS_TICK) and predicts the next interval: a target given 0 fields takes that. Don't use bs_update while
+ * started.
+ *
  * Functions that can fail return a negative BH_E... or BS_E... code. */
 
 #ifndef BEEBSPRITES_H
@@ -24,7 +31,7 @@
 #define BS_ERANGE -11       /* a sprite, picture, colour or place out of range */
 
 #define BS_SPRITES 32
-#define BS_PICTURES 21
+#define BS_PICTURES 16
 #define BS_SIZE 12
 #define BS_MAX_X 307
 #define BS_MAX_Y 244
@@ -36,6 +43,28 @@ struct bs_move {
     int x, y;
     int picture;            /* 0 to BS_PICTURES - 1 */
     int hidden;             /* not zero to take the sprite off the screen */
+};
+
+#define BS_TICK 1           /* bs_target: these targets begin a new tick of the simulation */
+
+struct bs_target {
+    int sprite;             /* 0 to BS_SPRITES - 1 */
+    int x, y;               /* where to be */
+    int picture;            /* 0 to BS_PICTURES - 1, from the start of the move */
+    int fields;             /* fields to get there in, 1 to 255; 0 for the number predicted */
+    int hidden;             /* not zero to take the sprite off the screen */
+    int jump;               /* not zero to put it there at once */
+};
+
+struct bs_status {
+    unsigned fields;        /* vertical syncs counted, modulo 65536 */
+    int skipped;            /* fields skipped because a call was drawing, modulo 256 */
+    int overruns;           /* frames late because the last one's drawing went on, modulo 256 */
+    int predicted;          /* the predicted fields between ticks, in sixteenths */
+    int last_interval;      /* the fields between the last two ticks, at most 255 */
+    int field_time;         /* how long the last frame's moving and drawing took, in 256 us units (78 a field) */
+    int field_longest;      /* and the longest */
+    int deferred;           /* redraws left to the next field for want of time, modulo 256 */
 };
 
 /* Put the drawing code in the private RAM and set it up for the screen as it is now. 0, or a negative code. */
@@ -56,6 +85,23 @@ int bs_colours(int sprite, int ink, int contrast);
 
 /* Move, show or hide COUNT sprites, in one go. 0, or a negative code. */
 int bs_update(const struct bs_move *moves, int count, int flags);
+
+/* Start the host moving and drawing the sprites on its own at each vertical sync: installs a handler for the event
+ * in main memory at &2500-&2527, and enables the event. bs_stop, which also runs at exit, undoes both, and leaves
+ * the sprites where they are. 0, or a negative code. */
+int bs_start(void);
+void bs_stop(void);
+
+/* Redraw the moving sprites every FIELDS vertical syncs: 1 (50 frames a second, time to redraw about 8 sprites),
+ * 2 (25, about 14; the default) or 3. 0, or a negative code. */
+int bs_rate(int fields);
+
+/* Give COUNT sprites their targets. FLAGS: BS_TICK if they begin a tick of the simulation, which the host counts the
+ * fields between: give it once a tick, on the first call if a tick takes more than one. 0, or a negative code. */
+int bs_target(const struct bs_target *targets, int count, int flags);
+
+/* The host's counts. 0, or a negative code. */
+int bs_status(struct bs_status *status);
 
 /* Forget the sprites drawn, without drawing anything: as after clearing the screen. 0, or a negative code. */
 int bs_forget(void);

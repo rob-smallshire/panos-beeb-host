@@ -232,6 +232,25 @@ int bh_run(const void *code, unsigned length, void *results, unsigned receive) {
     return status;
 }
 
+int bh_set_vector(unsigned address, unsigned value) {
+    unsigned char code[14];
+    code[0] = 0x08;                     /* PHP */
+    code[1] = 0x78;                     /* SEI */
+    code[2] = 0xa9;                     /* LDA #low */
+    code[3] = value & 0xff;
+    code[4] = 0x8d;                     /* STA address */
+    code[5] = address & 0xff;
+    code[6] = (address >> 8) & 0xff;
+    code[7] = 0xa9;                     /* LDA #high */
+    code[8] = (value >> 8) & 0xff;
+    code[9] = 0x8d;                     /* STA address + 1 */
+    code[10] = (address + 1) & 0xff;
+    code[11] = ((address + 1) >> 8) & 0xff;
+    code[12] = 0x28;                    /* PLP */
+    code[13] = 0x60;                    /* RTS */
+    return bh_run(code, sizeof code, code, 0);
+}
+
 long bh_ram_banks(void) {
     unsigned char results[SURVEY_RESULTS];
     long banks = 0;

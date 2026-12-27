@@ -1,9 +1,11 @@
 /* panos-beeb-host sprites: the 32016's side. See include/beebsprites.h, and host/sprites.asm for the host's. */
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "beebsprites.h"
 #include "sprites_code.h"
+#include "vsync_code.h"
 
 #define CODE SPRITES_CODE_BASE
 #define CALL_INIT (CODE + 0)
@@ -11,7 +13,16 @@
 #define CALL_COLOURS (CODE + 6)
 #define CALL_FORGET (CODE + 9)
 #define CALL_CHECKSUM (CODE + 12)
-#define TABLES 15           /* where in the code the tables' addresses are */
+#define CALL_TARGETS (CODE + 15)
+#define CALL_STATUS (CODE + 21)
+#define CALL_RATE (CODE + 24)
+#define TABLES 27           /* where in the code the tables' addresses are */
+
+#define EVNTV 0x0220
+#define VSYNC_EVENT 4
+#define HANDLER (VSYNC_CODE_BASE + 2)   /* host/vsync.asm: the EVNTV it replaced, then the handler */
+#define TARGET_ENTRIES 24   /* the most entries a targets call carries */
+#define TARGETS_TICK 0x80
 
 #define FRAME_BYTES 96      /* the mask plane, then the select plane, 12 lines of 4 bytes each */
 #define FRAMES_ADDRESS 0x8000
@@ -24,6 +35,7 @@
 #define SCREEN_HIGH 0x8000
 
 static int open_now;
+static int started, exit_registered, event_was_enabled;
 static unsigned line_lo_address, line_hi_address, frame_lo_address, frame_hi_address;
 
 /* What is drawn, as far as the library knows, for sorting updates */
@@ -234,4 +246,117 @@ long bs_checksum(unsigned first, unsigned end) {
         return status;
     }
     return p[0] | (long)p[1] << 8;
+}
+
+int bs_start(void) {
+    unsigned char code[VSYNC_CODE_LENGTH];
+    unsigned evntv;
+    int x, status;
+
+    if (started) {
+        return 0;
+    }
+    status = bs_open();
+    if (status < 0) {
+        return status;
+    }
+    evntv = bh_peek(EVNTV) | bh_peek(EVNTV + 1) << 8;
+    if (evntv == HANDLER) {
+        /* Left by a program that didn't stop: it knows what it replaced */
+        evntv = bh_peek(VSYNC_CODE_BASE) | bh_peek(VSYNC_CODE_BASE + 1) << 8;
+    }
+    memcpy(code, vsync_code, sizeof code);
+    code[0] = evntv & 0xff;
+    code[1] = evntv >> 8;
+    status = bh_write(VSYNC_CODE_BASE, code, sizeof code);
+    if (status == 0) {
+        status = bh_set_vector(EVNTV, HANDLER);
+    }
+    if (status == 0) {
+        status = bh_osbyte(14, VSYNC_EVENT, 0, &x, NULL, NULL);     /* enable the event; X says if it was */
+        event_was_enabled = x != 0;
+    }
+    if (status < 0) {
+        return status;
+    }
+    started = 1;
+    if (!exit_registered) {
+        atexit(bs_stop);
+        exit_registered = 1;
+    }
+    return 0;
+}
+
+void bs_stop(void) {
+    unsigned evntv;
+    if (!started) {
+        return;
+    }
+    started = 0;
+    if (!event_was_enabled) {
+        bh_osbyte(13, VSYNC_EVENT, 0, NULL, NULL, NULL);
+    }
+    evntv = bh_peek(VSYNC_CODE_BASE) | bh_peek(VSYNC_CODE_BASE + 1) << 8;
+    bh_set_vector(EVNTV, evntv);
+}
+
+int bs_target(const struct bs_target *targets, int count, int flags) {
+    const struct bs_target *target;
+    unsigned char p[1 + TARGET_ENTRIES * 5];
+    int i, j, n, status, first;
+
+    for (i = 0; i < count; i++) {
+        target = &targets[i];
+        if (target->sprite < 0 || target->sprite >= BS_SPRITES || target->picture < 0
+            || target->picture >= BS_PICTURES || target->fields < 0 || target->fields > 255
+            || (!target->hidden && (target->x < 0 || target->x > BS_MAX_X || target->y < 0 || target->y > BS_MAX_Y))) {
+            return BS_ERANGE;
+        }
+    }
+    first = 1;
+    for (i = 0; i < count || first; i += n) {
+        n = count - i < TARGET_ENTRIES ? count - i : TARGET_ENTRIES;
+        p[0] = n | ((flags & BS_TICK) && first ? TARGETS_TICK : 0);
+        for (j = 0; j < n; j++) {
+            target = &targets[i + j];
+            p[1 + j * 5] = target->sprite | (target->x & 0x100 ? 0x80 : 0) | (target->hidden ? 0x40 : 0)
+                | (target->jump ? 0x20 : 0);
+            p[2 + j * 5] = target->x & 0xff;
+            p[3 + j * 5] = target->y;
+            p[4 + j * 5] = target->picture;
+            p[5 + j * 5] = target->fields;
+        }
+        status = bh_call_bank(BH_BANK_PRIVATE, CALL_TARGETS, p, 1 + n * 5, 0);
+        if (status < 0) {
+            return status;
+        }
+        first = 0;
+    }
+    return 0;
+}
+
+int bs_rate(int fields) {
+    unsigned char p[1];
+    if (fields < 1 || fields > 3) {
+        return BS_ERANGE;
+    }
+    p[0] = fields;
+    return bh_call_bank(BH_BANK_PRIVATE, CALL_RATE, p, 1, 0);
+}
+
+int bs_status(struct bs_status *status) {
+    unsigned char p[10];
+    int result = bh_call_bank(BH_BANK_PRIVATE, CALL_STATUS, p, 0, 10);
+    if (result < 0) {
+        return result;
+    }
+    status->fields = p[0] | p[1] << 8;
+    status->skipped = p[2];
+    status->overruns = p[3];
+    status->predicted = p[4] | p[5] << 8;
+    status->last_interval = p[6];
+    status->field_time = p[7];
+    status->field_longest = p[8];
+    status->deferred = p[9];
+    return 0;
 }
