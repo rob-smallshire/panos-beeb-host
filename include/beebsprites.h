@@ -107,9 +107,27 @@ int bs_target(const struct bs_target *targets, int count, int flags);
 
 /* Give COUNT bullets their targets, as bs_target does sprites: the same structure, with sprite the bullet's number,
  * 0 to BS_BULLETS - 1, and picture its colour, 0 to 3. A bullet is a dot of 2 by 2 pixels, x from 0 to
- * BS_BULLET_MAX_X and y from 0 to BS_BULLET_MAX_Y, drawn over the sprites, at about a seventh of the cost of one. At 25 frames a second the host has time for 8 moving sprites and about 12 moving bullets. One
+ * BS_BULLET_MAX_X and y from 0 to BS_BULLET_MAX_Y, drawn over the sprites, at about a seventh of the cost of one. At 25 frames a second the host has time for 8 moving sprites and about 12 bullets given targets; bullets
+ * fired with bs_fire cost less. One
  * that flies until it hits something can be given its last target with vanish set. */
 int bs_bullets(const struct bs_target *bullets, int count, int flags);
+
+/* A shot: a bullet fired from (x, y), moving on by (dx, dy) sixteenths of a pixel each field, with no more said,
+ * until bs_bullets gives it a target or hides it, or it leaves the area that bs_area sets. Cheap for the host:
+ * a shot needs no division, and the bullet needs nothing more sent while it flies. */
+struct bs_shot {
+    int bullet;             /* 0 to BS_BULLETS - 1 */
+    int x, y;
+    int colour;             /* 0 to 3 */
+    long dx, dy;            /* -32768 to 32767 sixteenths a field */
+};
+
+/* Fire COUNT bullets. 0, or a negative code. */
+int bs_fire(const struct bs_shot *shots, int count);
+
+/* Where bullets may fly, as the inclusive limits of their top left pixel; a bullet that leaves is hidden. The whole
+ * screen to begin with. 0, or a negative code. */
+int bs_area(int left, int top, int right, int bottom);
 
 /* The host's counts. 0, or a negative code. */
 int bs_status(struct bs_status *status);

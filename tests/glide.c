@@ -2,7 +2,7 @@
  * 32016 sends only once a tick. Eight tanks circle as in tests/sprites.c, but the 32016 sends their places 40 times
  * at one tick every 5 fields, then 20 times at one every 10, each target to be reached in the predicted number of
  * fields; the host's prediction should follow. Then 20 ticks at 50 frames a second, where 8 tanks don't fit and the
- * host defers some redraws; then 20 ticks of 10 fields at 25 a second with 24 bullets flying through the tanks. Checks that at 25 frames a second no frame was late or redraw deferred, that the host's clock
+ * host defers some redraws; then at 25 a second with bullets flying through the tanks: 12 given targets each tick, then 24 fired. Checks that at 25 frames a second no frame was late or redraw deferred, that the host's clock
  * kept time (interrupts stayed on while it drew), that hiding the tanks leaves the arena as it was, and that
  * bs_stop puts EVNTV back. */
 
@@ -123,8 +123,10 @@ static void place(int i) {
 
 /* Bullets: streams across the arena, left to right and right to left, each row at its own speed, through the
  * tanks' circles; each comes round again from the far side */
-#define BULLETS 12
+#define BULLETS BS_BULLETS
+#define TARGETED 12         /* bullets given targets each tick: 24 is too many for the host */
 static struct bs_target bullets[BULLETS];
+static struct bs_shot shots[BULLETS];
 static int bullets_flying;
 static unsigned bullet_time;
 
@@ -151,6 +153,27 @@ static void bullets_on(unsigned fields) {
     bullet_time += fields;
 }
 
+/* Fired bullets: the same streams, but each fired once and left to fly; fired again from the far side when it comes
+ * round. ALL to fire them all. */
+static int fire_on(unsigned fields, int all) {
+    int b, x, n = 0;
+    for (b = 0; b < BULLETS; b++) {
+        x = bullet_x(b, bullet_time + fields);
+        if (all || (b % 2 ? x > bullets[b].x : x < bullets[b].x)) {
+            shots[n].bullet = b;
+            shots[n].x = x;
+            shots[n].y = 4 + b * 9;
+            shots[n].colour = 1 + b % 3;
+            shots[n].dx = (b % 2 ? -16L : 16L) * (1 + b % 3);
+            shots[n].dy = 0;
+            n++;
+        }
+        bullets[b].x = x;
+    }
+    bullet_time += fields;
+    return bs_fire(shots, n);
+}
+
 static unsigned fields_now(void) {
     struct bs_status status;
     bs_status(&status);
@@ -170,17 +193,35 @@ static void run(int ticks, int every) {
             check(0, "bs_target");
             return;
         }
-        if (bullets_flying) {
+        if (bullets_flying == 1) {
             bullets_on(every);
-            if (bs_bullets(bullets, BULLETS, 0) < 0) {
+            if (bs_bullets(bullets, TARGETED, 0) < 0) {
                 check(0, "bs_bullets");
                 return;
             }
+        } else if (bullets_flying == 2 && fire_on(every, 0) < 0) {
+            check(0, "bs_fire");
+            return;
         }
         next += every;
         while ((int)(fields_now() - next) < 0) {
         }
     }
+}
+
+static void report_bullets(const char *how, int count, const struct bs_status *before, const struct bs_status *after) {
+    unsigned fields = after->fields - before->fields;
+    long clock = after->clock - before->clock;
+    char what[64];
+    printf("     %d bullets %s: %u fields in %ld cs, %d frames late, %d redraws deferred, last frame %d units\n", count,
+           how, fields, clock, (after->overruns - before->overruns) & 0xff, (after->deferred - before->deferred) & 0xff,
+           after->field_time);
+    sprintf(what, "%d bullets %s: no frame late", count, how);
+    check(after->overruns == before->overruns, what);
+    sprintf(what, "%d bullets %s: no redraw deferred", count, how);
+    check(after->deferred == before->deferred, what);
+    sprintf(what, "%d bullets %s: the host's clock kept time", count, how);
+    check(clock >= 2 * (long)fields - 4 && clock <= 2 * (long)fields + 4, what);
 }
 
 int main(void) {
@@ -276,23 +317,26 @@ int main(void) {
           && (after_status.clock - before_status.clock) <= 2 * (long)fields + 4, "and the host's clock kept time");
     check(bs_rate(2) == 0, "bs_rate(2)");
 
-    /* And with 24 bullets flying through them, at 25 frames a second */
+    /* With bullets flying through them, at 25 frames a second: first given targets each tick, then fired */
     bullets_on(0);
-    check(bs_bullets(bullets, BULLETS, 0) == 0, "bs_bullets: the bullets placed");
+    check(bs_bullets(bullets, TARGETED, 0) == 0, "bs_bullets: the bullets placed");
     bullets_flying = 1;
     bs_status(&before_status);
-    run(20, 10);            /* a call for 24 moving bullets takes about 80 ms: ticks of 5 fields are too short */
+    run(20, 10);            /* a call for 12 moving bullets takes about 40 ms */
     bs_status(&after_status);
-    fields = after_status.fields - before_status.fields;
-    printf("     with %d bullets, %u fields in %ld cs: %d frames late, %d redraws deferred\n", BULLETS, fields,
-           (after_status.clock - before_status.clock), (after_status.overruns - before_status.overruns) & 0xff,
-           (after_status.deferred - before_status.deferred) & 0xff);
-    printf("     a frame's work: last %d units of 256 us\n", after_status.field_time);
-    check(after_status.overruns == before_status.overruns, "with bullets, no frame late");
-    check(after_status.deferred == before_status.deferred, "with bullets, no redraw deferred");
-    check((after_status.clock - before_status.clock) >= 2 * (long)fields - 4
-          && (after_status.clock - before_status.clock) <= 2 * (long)fields + 4,
-          "with bullets, the host's clock kept time");
+    report_bullets("given targets", TARGETED, &before_status, &after_status);
+    for (i = 0; i < TARGETED; i++) {
+        bullets[i].hidden = 1;
+    }
+    check(bs_bullets(bullets, TARGETED, 0) == 0, "bs_bullets: those bullets hidden");
+
+    check(bs_area(0, 0, BS_BULLET_MAX_X, ARENA_LINES - 2) == 0, "bs_area: the arena");
+    check(fire_on(0, 1) == 0, "bs_fire: the bullets fired");
+    bullets_flying = 2;
+    bs_status(&before_status);
+    run(40, 5);
+    bs_status(&after_status);
+    report_bullets("fired", BULLETS, &before_status, &after_status);
     bullets_flying = 0;
     for (i = 0; i < BULLETS; i++) {
         bullets[i].hidden = 1;

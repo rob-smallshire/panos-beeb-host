@@ -51,8 +51,17 @@
 \   &A018 rate: +5 the fields a frame, 1 to 3: field moves and redraws the sprites at one vertical sync in that many,
 \         stepping them that many steps. 2 by default: 25 frames a second, which gives a frame time to redraw 14 or
 \         so sprites, where one field gives time for 8.
-\ Then the addresses of the tables, from &A01B: line_lo, line_hi, frame_lo, frame_hi; and at &A023 the number of
-\ sprites, at &A024 the number of frames.
+\   &A01B fire: +5 the number of shots, 0 to 15, then 8 bytes a shot:
+\           +0  the bullet, with bit 7 bit 8 of x
+\           +1  x, +2 y, where it starts
+\           +3  its colour, 0 to 3
+\           +4 and +5, +6 and +7: its step each field in x and in y, in sixteenths of a pixel, signed
+\         The bullet flies on by its step, without needing a target, until a target or hiding stops it, or it
+\         leaves the area.
+\   &A01E area: +5 to +12 the area bullets fly in, in sixteenths of a pixel, two bytes each: left, top, right and
+\         bottom (for the bullet's top left pixel). The whole screen to begin with.
+\ Then the addresses of the tables, from &A021: line_lo, line_hi, frame_lo, frame_hi; and at &A029 the number of
+\ sprites, at &A02A the number of frames.
 \
 \ Moving on its own. Once the vertical sync event calls field, the host moves each sprite towards its target by a
 \ step each field, in sixteenths of a pixel, and redraws those whose place or picture changed, in order of the
@@ -81,6 +90,8 @@ USER_VIA_IER = &FE6E
 SPRITES = 16
 BS_SIZE = 12                \ a sprite's width and height, in pixels
 BULLETS = 24
+BULLET_MAX_X = 318
+BULLET_MAX_Y = 254
 OBJECTS = SPRITES + BULLETS \ things that move: sprites 0 to 31, then bullets
 FRAMES = 64                 \ 16 pictures of 4 frames, at &8000-&97FF
 SAVE_BUFFERS = &9800        \ 48 bytes a sprite, &9800-&9AFF; then the bullets' state, from &9B00
@@ -154,8 +165,10 @@ ORG &A000
     JMP field               \ +18
     JMP status              \ +21
     JMP set_rate            \ +24
-    EQUW line_lo, line_hi, frame_lo, frame_hi       \ +27
-    EQUB SPRITES, FRAMES                            \ +35
+    JMP fire                \ +27
+    JMP area                \ +30
+    EQUW line_lo, line_hi, frame_lo, frame_hi       \ +33
+    EQUB SPRITES, FRAMES                            \ +41
 
 \ init: the timer, the save buffers' addresses, colours, and forget.
 .init
@@ -195,8 +208,15 @@ ORG &A000
     STA shown, X
     STA steps, X
     STA vanish, X
+    STA fly, X
     DEX
     BPL init_objects
+    LDX #7                  \ bullets fly anywhere on the screen, until told otherwise
+.init_area
+    LDA default_area, X
+    STA area_left, X
+    DEX
+    BPL init_area
     LDA #0
     LDX #status_end - status_start - 1
 .init_status
@@ -395,37 +415,11 @@ ORG &A000
     LDA #0
     STA shown, X
     STA steps, X
+    STA fly, X
     PLP
     JMP targets_next
 .targets_show
-    LDA new_x               \ target_x = x * 16, with bit 8 of x
-    ASL A
-    ASL A
-    ASL A
-    ASL A
-    STA target_x
-    LDA new_x
-    LSR A
-    LSR A
-    LSR A
-    LSR A
-    BIT new_flags
-    BPL targets_x_high
-    ORA #&10
-.targets_x_high
-    STA target_x + 1
-    LDA new_y               \ target_y = y * 16
-    ASL A
-    ASL A
-    ASL A
-    ASL A
-    STA target_y
-    LDA new_y
-    LSR A
-    LSR A
-    LSR A
-    LSR A
-    STA target_y + 1
+    JSR sixteenths
     LDA den
     BNE targets_fields
     LDA prediction          \ 0 fields: (prediction + 8) / 16, at least 1
@@ -515,6 +509,130 @@ ORG &A000
     PLP
     JMP targets_next
 
+\ sixteenths: target_x and target_y = new_x (with bit 8 from bit 7 of new_flags) and new_y, times 16.
+.sixteenths
+    LDA new_x               \ target_x = x * 16, with bit 8 of x
+    ASL A
+    ASL A
+    ASL A
+    ASL A
+    STA target_x
+    LDA new_x
+    LSR A
+    LSR A
+    LSR A
+    LSR A
+    BIT new_flags
+    BPL sixteenths_x_high
+    ORA #&10
+.sixteenths_x_high
+    STA target_x + 1
+    LDA new_y               \ target_y = y * 16
+    ASL A
+    ASL A
+    ASL A
+    ASL A
+    STA target_y
+    LDA new_y
+    LSR A
+    LSR A
+    LSR A
+    LSR A
+    STA target_y + 1
+    RTS
+
+\ fire: see the top.
+.fire
+    LDY #5
+    LDA (block), Y
+    STA count
+    LDA #6
+    STA entry_y
+.fire_next
+    LDA count
+    BNE fire_one
+    RTS
+.fire_one
+    DEC count
+    LDY entry_y
+    LDA (block), Y
+    STA new_flags
+    AND #&1F
+    CLC
+    ADC #SPRITES
+    STA sprite
+    INY
+    LDA (block), Y
+    STA new_x
+    INY
+    LDA (block), Y
+    STA new_y
+    INY
+    LDA (block), Y
+    STA new_frame           \ the colour
+    INY
+    LDA (block), Y
+    STA step_x_lo
+    INY
+    LDA (block), Y
+    STA step_x_hi
+    INY
+    LDA (block), Y
+    STA step_y_lo
+    INY
+    LDA (block), Y
+    STA step_y_hi
+    INY
+    STY entry_y
+    JSR sixteenths
+    LDX sprite
+    PHP
+    SEI
+    LDA target_x
+    STA x16_lo, X
+    LDA target_x + 1
+    STA x16_hi, X
+    LDA target_y
+    STA y16_lo, X
+    LDA target_y + 1
+    STA y16_hi, X
+    LDA step_x_lo
+    STA dx_lo, X
+    LDA step_x_hi
+    STA dx_hi, X
+    LDA step_y_lo
+    STA dy_lo, X
+    LDA step_y_hi
+    STA dy_hi, X
+    LDA new_frame
+    AND #3
+    STA picture, X
+    LDA #1
+    STA fly, X
+    STA steps, X
+    STA shown, X
+    STA placed, X
+    LDA #0
+    STA vanish, X
+    PLP
+    JMP fire_next
+
+\ area: see the top.
+.area
+    PHP
+    SEI
+    LDY #5
+    LDX #0
+.area_loop
+    LDA (block), Y
+    STA area_left, X
+    INY
+    INX
+    CPX #8
+    BNE area_loop
+    PLP
+    RTS
+
 \ targets_set: sprite X's target, picture, and shown
 .targets_set
     LDA target_x
@@ -525,6 +643,8 @@ ORG &A000
     STA ty_lo, X
     LDA target_y + 1
     STA ty_hi, X
+    LDA #0                  \ a target ends flying
+    STA fly, X
     LDA new_frame
     AND #&7F
     STA picture, X
@@ -773,6 +893,51 @@ ORG &A000
 .step_object
     LDA to_step
     STA top                 \ the steps to take: one, or more after missed fields
+    LDA fly, X
+    BEQ step_loop
+.fly_loop                   \ flying: on by its step, until it leaves the area
+    CLC
+    LDA x16_lo, X
+    ADC dx_lo, X
+    STA x16_lo, X
+    LDA x16_hi, X
+    ADC dx_hi, X
+    STA x16_hi, X
+    CLC
+    LDA y16_lo, X
+    ADC dy_lo, X
+    STA y16_lo, X
+    LDA y16_hi, X
+    ADC dy_hi, X
+    STA y16_hi, X
+    DEC top
+    BNE fly_loop
+    LDA x16_lo, X           \ x16 below the left? (Below 0, it is far beyond the right.)
+    CMP area_left
+    LDA x16_hi, X
+    SBC area_left + 1
+    BCC fly_out
+    LDA area_right          \ beyond the right?
+    CMP x16_lo, X
+    LDA area_right + 1
+    SBC x16_hi, X
+    BCC fly_out
+    LDA y16_lo, X
+    CMP area_top
+    LDA y16_hi, X
+    SBC area_top + 1
+    BCC fly_out
+    LDA area_bottom
+    CMP y16_lo, X
+    LDA area_bottom + 1
+    SBC y16_hi, X
+    BCC fly_out
+    RTS
+.fly_out
+    LDA #0
+    STA shown, X
+    STA fly, X
+    RTS
 .step_loop
     LDA steps, X
     BEQ step_done
@@ -1348,6 +1513,7 @@ ORG &A000
     BNE relay_loop
     RTS
 
+.default_area       EQUW 0, 0, BULLET_MAX_X * 16, BULLET_MAX_Y * 16
 .bullet_mask0       EQUB &CC, &66, &33, &11     \ two pixels from pixel 0, 1, 2 or 3 of a byte
 .bullet_mask1       EQUB &00, &00, &00, &88     \ and what spills into the next byte
 .bullet_fill        EQUB &00, &F0, &0F, &FF     \ colours 0 to 3 in every pixel
@@ -1694,14 +1860,6 @@ ORG &A000
 .tx_hi              SKIP OBJECTS
 .ty_lo              SKIP OBJECTS
 .ty_hi              SKIP OBJECTS
-.next_flags         SKIP SPRITES    \ what field will draw
-.next_x             SKIP SPRITES
-.next_y             SKIP SPRITES
-.next_frame         SKIP SPRITES
-.list_id            SKIP SPRITES
-.list_key           SKIP SPRITES
-.vanish             SKIP OBJECTS    \ to be hidden on getting there
-.late               SKIP SPRITES    \ left over by the last field
 .in_field           SKIP 1
 .rate               SKIP 1          \ fields a frame
 .budget             SKIP 1          \ units into a frame after which no redraw starts
@@ -1725,7 +1883,7 @@ ORG &A000
 
 ASSERT end <= &B000
 
-\ The bullets' state, under the line tables
+\ The bullets' state, and more, under the line tables
 ORG &9B00
 .bullets_data
 .b_drawn            SKIP BULLETS    \ each bullet as drawn: drawn at all
@@ -1744,6 +1902,19 @@ ORG &9B00
 .b_save1            SKIP BULLETS
 .b_save2            SKIP BULLETS
 .b_save3            SKIP BULLETS
+.vanish             SKIP OBJECTS    \ to be hidden on getting there
+.fly                SKIP OBJECTS    \ moving on by its step, without a target
+.area_left          SKIP 2          \ where bullets may fly, in sixteenths of a pixel: left, top, right, bottom
+.area_top           SKIP 2
+.area_right         SKIP 2
+.area_bottom        SKIP 2
+.next_flags         SKIP SPRITES    \ what field will draw
+.next_x             SKIP SPRITES
+.next_y             SKIP SPRITES
+.next_frame         SKIP SPRITES
+.list_id            SKIP SPRITES
+.list_key           SKIP SPRITES
+.late               SKIP SPRITES    \ left over by the last field
 .bullets_end
 ASSERT bullets_end <= line_lo
 

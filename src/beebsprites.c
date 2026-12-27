@@ -16,7 +16,10 @@
 #define CALL_TARGETS (CODE + 15)
 #define CALL_STATUS (CODE + 21)
 #define CALL_RATE (CODE + 24)
-#define TABLES 27           /* where in the code the tables' addresses are */
+#define CALL_FIRE (CODE + 27)
+#define CALL_AREA (CODE + 30)
+#define TABLES 33           /* where in the code the tables' addresses are */
+#define FIRE_ENTRIES 15
 
 #define EVNTV 0x0220
 #define VSYNC_EVENT 4
@@ -344,6 +347,59 @@ int bs_target(const struct bs_target *targets, int count, int flags) {
 
 int bs_bullets(const struct bs_target *bullets, int count, int flags) {
     return send_targets(bullets, count, flags, 1);
+}
+
+int bs_fire(const struct bs_shot *shots, int count) {
+    const struct bs_shot *shot;
+    unsigned char p[1 + FIRE_ENTRIES * 8];
+    int i, j, n, status;
+
+    for (i = 0; i < count; i++) {
+        shot = &shots[i];
+        if (shot->bullet < 0 || shot->bullet >= BS_BULLETS || shot->colour < 0 || shot->colour > 3
+            || shot->x < 0 || shot->x > BS_BULLET_MAX_X || shot->y < 0 || shot->y > BS_BULLET_MAX_Y
+            || shot->dx < -32768L || shot->dx > 32767L || shot->dy < -32768L || shot->dy > 32767L) {
+            return BS_ERANGE;
+        }
+    }
+    for (i = 0; i < count; i += n) {
+        n = count - i < FIRE_ENTRIES ? count - i : FIRE_ENTRIES;
+        p[0] = n;
+        for (j = 0; j < n; j++) {
+            shot = &shots[i + j];
+            p[1 + j * 8] = shot->bullet | (shot->x & 0x100 ? 0x80 : 0);
+            p[2 + j * 8] = shot->x & 0xff;
+            p[3 + j * 8] = shot->y;
+            p[4 + j * 8] = shot->colour;
+            p[5 + j * 8] = shot->dx & 0xff;
+            p[6 + j * 8] = (shot->dx >> 8) & 0xff;
+            p[7 + j * 8] = shot->dy & 0xff;
+            p[8 + j * 8] = (shot->dy >> 8) & 0xff;
+        }
+        status = bh_call_bank(BH_BANK_PRIVATE, CALL_FIRE, p, 1 + n * 8, 0);
+        if (status < 0) {
+            return status;
+        }
+    }
+    return 0;
+}
+
+int bs_area(int left, int top, int right, int bottom) {
+    unsigned char p[8];
+    long edge[4];
+    int i;
+    if (left < 0 || right > BS_BULLET_MAX_X || left > right || top < 0 || bottom > BS_BULLET_MAX_Y || top > bottom) {
+        return BS_ERANGE;
+    }
+    edge[0] = left * 16L;
+    edge[1] = top * 16L;
+    edge[2] = right * 16L;
+    edge[3] = bottom * 16L;
+    for (i = 0; i < 4; i++) {
+        p[i * 2] = edge[i] & 0xff;
+        p[i * 2 + 1] = (edge[i] >> 8) & 0xff;
+    }
+    return bh_call_bank(BH_BANK_PRIVATE, CALL_AREA, p, 8, 0);
 }
 
 int bs_rate(int fields) {
