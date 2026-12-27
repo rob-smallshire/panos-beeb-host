@@ -1,0 +1,5 @@
+/build/
+/tools/pcc/
+/.venv/
+__pycache__/
+compile_flags.txt
