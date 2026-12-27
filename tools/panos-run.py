@@ -4,7 +4,8 @@
     uv run python tools/panos-run.py [tests/NAME.c ...]      (default: every tests/*.c)
 
 Each test prints a line per check, "ok" or "FAIL", and ends with "ok: 0 failures". This exits non-zero if any test
-fails to link, prints FAIL, or doesn't finish. The library is linked as bh-lib, the AOF objects of src/ joined, as
+fails to link, prints FAIL, or doesn't finish. A picture of the screen as each test ends is
+saved as build/panos-run/NAME.png. The library is linked as bh-lib, the AOF objects of src/ joined, as
 PCC's own library is made. Work goes to build/panos-run.
 
 PCC is the command that PANOS_PCC names, else a local build in ~/Code/panos-pcc-ns32k, else a release unpacked
@@ -89,7 +90,9 @@ def main():
 
     library = b"".join(compile_c(pcc_filepath, path, objects_dirpath).read_bytes()
                        for path in sorted((ROOT_DIRPATH / "src").glob("*.c")))
-    test_filepaths = arguments.tests or sorted((ROOT_DIRPATH / "tests").glob("*.c"))
+    # tests/*_code.c are 6502 code as data, which tests include
+    test_filepaths = arguments.tests or sorted(path for path in (ROOT_DIRPATH / "tests").glob("*.c")
+                                               if not path.name.endswith("_code.c"))
     # Panos names: at most 10 characters, letters and digits
     tests = {path.stem.replace("_", "")[:10]: compile_c(pcc_filepath, path.resolve(), objects_dirpath)
              for path in test_filepaths}
@@ -112,7 +115,10 @@ def main():
                 continue
             result = console.run(name, prompt="->", timeout=arguments.timeout)
             text = result.data.decode("utf-8", "replace").replace("\r", "")
-            print(f"== {name}\n{text.rstrip()}")
+            # What the screen shows at the end, at 640 by 512 as on a monitor
+            picture_filepath = work_dirpath / f"{name}.png"
+            console._bbc.video.capture_frame().to_pil_image().convert("RGB").resize((640, 512)).save(picture_filepath)
+            print(f"== {name} ({picture_filepath.relative_to(ROOT_DIRPATH)})\n{text.rstrip()}")
             if not result.at_prompt or "FAIL" in text or "ok: 0 failures" not in text:
                 failed.append(name)
     finally:
