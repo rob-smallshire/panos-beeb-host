@@ -33,7 +33,8 @@ if (bh_ram_banks() & BH_PRIVATE_RAM) {       /* a B+: 12 KB of private RAM at &8
 }
 ```
 
-Link with `link NAME bh,PanosLib:pcc,panos,c,pas`. The interface is in [include/beebhost.h](include/beebhost.h).
+Link on Panos with `link NAME bh,PanosLib:pcc,panos,c,pas`, or on the machine you compile on with PCC 0.6.0's
+`panos-pcc --link NAME.aof -l bh.lib`, which needs Acorn's libraries (see `panos-pcc --help`). The interface is in [include/beebhost.h](include/beebhost.h).
 
 This is early work, tested so far in emulation on a B+ and a B+ 128K. Next: allocating host memory, faster
 transfers, and other models of BBC Micro. [Class Warfare](https://github.com/rob-smallshire/class-warfare), a game
@@ -48,7 +49,7 @@ whose sprites are drawn by the host while MicroPython on the 32016 runs the game
 | `host/` | the 6502 code, for BeebAsm |
 | `tests/` | test programs, run on emulated Panos |
 | `tools/assemble-host.py` | assembles `host/` with BeebAsm and writes it as C (`--check` fails if out of date) |
-| `tools/panos-run.py` | compiles the library and tests with PCC, then links and runs each test on emulated Panos |
+| `tools/panos-run.py` | compiles the library and tests with PCC, links each with `panos-pcc --link`, and runs it on emulated Panos |
 | `tools/fetch-pcc.sh` | downloads a release of PCC into `tools/pcc` |
 
 Both tools take `--project DIRPATH`, to do the same for another project built on the library and laid out as this

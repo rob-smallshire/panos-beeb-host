@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Compile the library and test programs with PCC, then link and run each test on emulated Panos.
+"""Compile the library and test programs with PCC, link each test, and run it on emulated Panos.
 
     uv run python tools/panos-run.py [tests/NAME.c ...]      (default: every tests/*.c)
 
 Each test prints a line per check, "ok" or "FAIL", and ends with "ok: 0 failures". This exits non-zero if any test
 fails to link, prints FAIL, or doesn't finish. A picture of the screen as each test ends is
 saved as build/panos-run/NAME.png. --model runs the machine as another model of B+, model-b-plus-128k for one with
-sideways RAM, from the same preset. The library is linked as bh-lib, the AOF objects of src/ joined, as
-PCC's own library is made. Work goes to build/panos-run.
+sideways RAM, from the same preset. The library, bh.lib, is the AOF objects of src/ joined, as PCC's own library is
+made. Each test is linked on this machine with panos-pcc --link (PCC 0.6.0 or later), with Acorn's libraries from the
+Panos disc in Beebium's preset, and put on that disc as NAME-rif. Work goes to build/panos-run.
 
 --project DIRPATH runs the tests of another project built on this library, laid out as this one is (include, src
 and tests): its src/*.c join this library's in bh-lib, and its include and src are searched too. Its work goes to
@@ -52,11 +53,29 @@ def compile_c(pcc_filepath, source_filepath, out_dirpath, project_dirpaths):
     return object_filepath
 
 
-def make_disc(work_dirpath, pcc_filepath, library, tests, model):
-    """Beebium's Panos hard disc, with PCC's library, this library as work.bh-lib, and each test as work.NAME-aof.
-    Gives the preset to start: Beebium's own, or for another MODEL a copy of it that names that model."""
-    import beebium.server
+def link(pcc_filepath, work_dirpath, objects_dirpath, name, object_filepath):
+    """The test linked on this machine, with bh.lib, PCC's library and Acorn's, as OBJECTS_DIRPATH/NAME.rif."""
     from oaknut.adfs import ADFS
+
+    libraries_dirpath = work_dirpath / "acorn-libraries"
+    if not libraries_dirpath.exists():
+        libraries_dirpath.mkdir()
+        with ADFS.from_file(work_dirpath / "disc.dat") as disc:
+            entries = {entry.name.lower(): entry for entry in (disc.root / "PanosLib" / "_lib").iterdir()}
+            for library in ("C", "Pas", "Panos"):
+                (libraries_dirpath / f"{library}-lib").write_bytes(entries[library.lower()].read_bytes())
+    rif_filepath = objects_dirpath / f"{name}.rif"
+    result = subprocess.run([str(pcc_filepath), "--link", "-o", str(rif_filepath), str(object_filepath),
+                             "-l", str(objects_dirpath / "bh.lib")],
+                            env=dict(os.environ, PANOS_LIBRARIES_DIRPATH=str(libraries_dirpath)),
+                            capture_output=True, text=True)
+    return rif_filepath if result.returncode == 0 else result.stdout + result.stderr
+
+
+def make_disc(work_dirpath, model):
+    """Beebium's Panos hard disc, copied to WORK_DIRPATH. Gives the preset to start: Beebium's own, or for another
+    MODEL a copy of it that names that model."""
+    import beebium.server
 
     preset_filepath = Path(beebium.server.preset_dirpath()) / f"{PRESET}.beebium-preset"
     with zipfile.ZipFile(preset_filepath) as preset:
@@ -74,24 +93,21 @@ def make_disc(work_dirpath, pcc_filepath, library, tests, model):
                 extension["config"]["image"] = str(work_dirpath / "disc.dat")
         start_preset = str(work_dirpath / "preset.json")
         Path(start_preset).write_text(json.dumps(settings, indent=2))
-    pcc_library_filepath = Path(subprocess.run([str(pcc_filepath), "--library"], capture_output=True, text=True,
-                                               check=True).stdout.strip())
-    with ADFS.from_file(work_dirpath / "disc.dat") as disc:
-        def put(panos_name, data):
-            *directories, leaf = panos_name.split(".")
-            name, _, kind = leaf.rpartition("-")
-            path = disc.root
-            for directory in [*directories, "_" + kind]:
-                path = path / directory
-                if not path.exists():
-                    path.mkdir()
-            (path / name).write_bytes(data)
-
-        put("PanosLib.pcc-lib", pcc_library_filepath.read_bytes())
-        put("work.bh-lib", library)
-        for name, object_filepath in tests.items():
-            put(f"work.{name}-aof", object_filepath.read_bytes())
     return start_preset
+
+
+def put_programs(work_dirpath, programs):
+    """Each linked test on the disc, as work.NAME-rif."""
+    from oaknut.adfs import ADFS
+
+    with ADFS.from_file(work_dirpath / "disc.dat") as disc:
+        directory = disc.root
+        for part in ("work", "_rif"):
+            directory = directory / part
+            if not directory.exists():
+                directory.mkdir()
+        for name, rif_filepath in programs.items():
+            (directory / name).write_bytes(rif_filepath.read_bytes())
 
 
 def main():
@@ -122,23 +138,27 @@ def main():
     tests = {path.stem.replace("_", "")[:10]: compile_c(pcc_filepath, path.resolve(), objects_dirpath,
                                                         project_dirpaths)
              for path in test_filepaths}
-    start_preset = make_disc(work_dirpath, pcc_filepath, library, tests, arguments.model)
+    (objects_dirpath / "bh.lib").write_bytes(library)
+    start_preset = make_disc(work_dirpath, arguments.model)
+    failed = []
+    programs = {}
+    for name, object_filepath in tests.items():
+        linked = link(pcc_filepath, work_dirpath, objects_dirpath, name, object_filepath)
+        if isinstance(linked, Path):
+            programs[name] = linked
+        else:
+            print(f"== {name}: the link failed\n{linked}")
+            failed.append(name)
+    put_programs(work_dirpath, programs)
 
     os.environ["BEEBIUM_CONSOLE_DIRPATH"] = str(work_dirpath / "console")
     from beebium.console.session import Console
     console = Console.launch("panos-beeb-host", model=arguments.model, preset=start_preset, server_args=[
         "--speed", arguments.speed, "--scsi-hdd", f"id=disc:image={work_dirpath / 'disc.dat'}"])
-    failed = []
     try:
         console.run("*Panos", prompt="->", timeout=120)
         console.run("set dir adfs::0.$.work", prompt="->", timeout=60)
-        for name in tests:
-            result = console.run(f"link {name} bh,PanosLib:pcc,panos,c,pas", prompt="->", timeout=1800)
-            text = result.data.decode("utf-8", "replace").replace("\r", "")
-            if not result.at_prompt or "rror" in text:
-                print(f"== {name}: the link failed\n{text}")
-                failed.append(name)
-                continue
+        for name in programs:
             result = console.run(name, prompt="->", timeout=arguments.timeout)
             text = result.data.decode("utf-8", "replace").replace("\r", "")
             # What the screen shows at the end, at 640 by 512 as on a monitor
