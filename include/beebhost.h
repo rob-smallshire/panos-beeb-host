@@ -73,6 +73,17 @@ int bh_osbyte(int a, int x, int y, int *x_out, int *y_out, int *carry_out);
  * that nothing calls it half made. 0, or a BH_E... code. */
 int bh_set_vector(unsigned address, unsigned value);
 
+/* Call ROUTINE in the host at each vertical sync, 50 times a second, with BANK paged in meanwhile (BH_BANK_NONE if
+ * the routine is in main memory). The routine is called from the MOS's vertical sync event, with interrupts off and
+ * A, X, Y and the paged bank saved; it ends with RTS. It may enable interrupts, to let the clock and the like go on
+ * while it works, but then it must cope with being called again before it returns. A handler for the event goes
+ * in the host at &2500-&2532 for now, and stays until bh_vsync_stop, which also runs at exit; calling this again
+ * changes the routine. 0, or a BH_E... code. */
+int bh_vsync_start(int bank, unsigned routine);
+
+/* Stop calling the routine at each vertical sync, and put back what handled the event before. */
+void bh_vsync_stop(void);
+
 /* Which banks are RAM: bit N for sideways bank N, and BH_PRIVATE_RAM if there is private RAM. It tries a byte in
  * each bank, &8FFE, and puts it back, with interrupts off meanwhile. A bank seen again as another (on a machine that
  * decodes fewer than 16 banks) counts once, as the highest. RAM that holds a ROM's image counts too, and so does

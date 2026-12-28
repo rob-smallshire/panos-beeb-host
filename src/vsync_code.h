@@ -4,8 +4,8 @@
 #define VSYNC_CODE_H
 
 #define VSYNC_CODE_BASE 0x2500
-#define VSYNC_CODE_LENGTH 40
+#define VSYNC_CODE_LENGTH 51
 
-extern const unsigned char vsync_code[40];
+extern const unsigned char vsync_code[51];
 
 #endif

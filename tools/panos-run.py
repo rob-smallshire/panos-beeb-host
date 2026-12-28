@@ -9,6 +9,10 @@ saved as build/panos-run/NAME.png. --model runs the machine as another model of 
 sideways RAM, from the same preset. The library is linked as bh-lib, the AOF objects of src/ joined, as
 PCC's own library is made. Work goes to build/panos-run.
 
+--project DIRPATH runs the tests of another project built on this library, laid out as this one is (include, src
+and tests): its src/*.c join this library's in bh-lib, and its include and src are searched too. Its work goes to
+its own build/panos-run.
+
 PCC is the command that PANOS_PCC names, else a local build in ~/Code/panos-pcc-ns32k, else a release unpacked
 under tools/pcc by tools/fetch-pcc.sh.
 """
@@ -39,10 +43,12 @@ def find_pcc():
     return Path(candidates[-1])
 
 
-def compile_c(pcc_filepath, source_filepath, out_dirpath):
+def compile_c(pcc_filepath, source_filepath, out_dirpath, project_dirpaths):
     object_filepath = out_dirpath / (source_filepath.stem + ".aof")
-    subprocess.run([str(pcc_filepath), "-I", str(ROOT_DIRPATH / "include"), "-I", str(ROOT_DIRPATH / "src"),
-                    "-o", str(object_filepath), str(source_filepath)], check=True)
+    includes = []
+    for project_dirpath in project_dirpaths:
+        includes += ["-I", str(project_dirpath / "include"), "-I", str(project_dirpath / "src")]
+    subprocess.run([str(pcc_filepath), *includes, "-o", str(object_filepath), str(source_filepath)], check=True)
     return object_filepath
 
 
@@ -94,23 +100,27 @@ def main():
     parser.add_argument("--speed", default="50", help="emulated speed, times the real machine's")
     parser.add_argument("--timeout", type=float, default=600, help="emulated seconds for each test")
     parser.add_argument("--model", help="the Beebium model to run, if not the preset's: model-b-plus-128k")
+    parser.add_argument("--project", type=Path, default=ROOT_DIRPATH, help="another project built on this library")
     arguments = parser.parse_args()
 
+    project_dirpath = arguments.project.resolve()
+    project_dirpaths = [ROOT_DIRPATH] + ([project_dirpath] if project_dirpath != ROOT_DIRPATH else [])
     pcc_filepath = find_pcc()
-    work_dirpath = ROOT_DIRPATH / "build" / "panos-run"
+    work_dirpath = project_dirpath / "build" / "panos-run"
     if work_dirpath.exists():
         shutil.rmtree(work_dirpath)
     objects_dirpath = work_dirpath / "objects"
     objects_dirpath.mkdir(parents=True)
     (work_dirpath / "console").mkdir()
 
-    library = b"".join(compile_c(pcc_filepath, path, objects_dirpath).read_bytes()
-                       for path in sorted((ROOT_DIRPATH / "src").glob("*.c")))
+    library = b"".join(compile_c(pcc_filepath, path, objects_dirpath, project_dirpaths).read_bytes()
+                       for dirpath in project_dirpaths for path in sorted((dirpath / "src").glob("*.c")))
     # tests/*_code.c are 6502 code as data, which tests include
-    test_filepaths = arguments.tests or sorted(path for path in (ROOT_DIRPATH / "tests").glob("*.c")
+    test_filepaths = arguments.tests or sorted(path for path in (project_dirpath / "tests").glob("*.c")
                                                if not path.name.endswith("_code.c"))
     # Panos names: at most 10 characters, letters and digits
-    tests = {path.stem.replace("_", "")[:10]: compile_c(pcc_filepath, path.resolve(), objects_dirpath)
+    tests = {path.stem.replace("_", "")[:10]: compile_c(pcc_filepath, path.resolve(), objects_dirpath,
+                                                        project_dirpaths)
              for path in test_filepaths}
     start_preset = make_disc(work_dirpath, pcc_filepath, library, tests, arguments.model)
 
@@ -134,7 +144,7 @@ def main():
             # What the screen shows at the end, at 640 by 512 as on a monitor
             picture_filepath = work_dirpath / f"{name}.png"
             console._bbc.video.capture_frame().to_pil_image().convert("RGB").resize((640, 512)).save(picture_filepath)
-            print(f"== {name} ({picture_filepath.relative_to(ROOT_DIRPATH)})\n{text.rstrip()}")
+            print(f"== {name} ({picture_filepath.relative_to(project_dirpath)})\n{text.rstrip()}")
             if not result.at_prompt or "FAIL" in text or "ok: 0 failures" not in text:
                 failed.append(name)
     finally:

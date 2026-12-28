@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Assemble the host's 6502 code with BeebAsm and write it as C, for the library and the tests to carry.
 
-    uv run python tools/assemble-host.py [--check]
+    uv run python tools/assemble-host.py [--check] [--project DIRPATH]
 
 Each host/NAME.asm and tests/NAME.asm is assembled on its own, and each file it SAVEs, NAME.bin, becomes
 NAME_code.c and NAME_code.h beside it: an array NAME_code of its bytes, NAME_CODE_LENGTH, and NAME_CODE_BASE, where
 it was assembled to run. host/core.asm is assembled with BASE set to the core's address. The C files are
 committed, so that building the library needs only PCC; run this after changing the 6502 code. --check fails if
-any is out of date.
+any is out of date. --project does the same for another project built on this library, laid out as this one is.
 """
 
 import argparse
@@ -75,23 +75,25 @@ def as_c(name, code, base, asm_relpath):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--check", action="store_true", help="fail if the C files are out of date")
+    parser.add_argument("--project", type=Path, default=ROOT_DIRPATH, help="another project built on this library")
     arguments = parser.parse_args()
 
+    project_dirpath = arguments.project.resolve()
     outputs = {}
-    for asm_filepath in sorted([*ROOT_DIRPATH.glob("host/*.asm"), *ROOT_DIRPATH.glob("tests/*.asm")]):
+    for asm_filepath in sorted([*project_dirpath.glob("host/*.asm"), *project_dirpath.glob("tests/*.asm")]):
         # The library's code goes in src/, a test's beside it
-        out_dirpath = ROOT_DIRPATH / "src" if asm_filepath.parent.name == "host" else asm_filepath.parent
+        out_dirpath = project_dirpath / "src" if asm_filepath.parent.name == "host" else asm_filepath.parent
         for name, (code, base) in assemble(asm_filepath).items():
             if name == "core" and code[5:7] != b"BH":
                 sys.exit("assemble-host: the core has no signature at +5")
-            source, header = as_c(name, code, base, asm_filepath.relative_to(ROOT_DIRPATH))
+            source, header = as_c(name, code, base, asm_filepath.relative_to(project_dirpath))
             outputs[out_dirpath / f"{name}_code.c"] = source
             outputs[out_dirpath / f"{name}_code.h"] = header
             print(f"assemble-host: {name}: {len(code)} bytes at &{base:04X}")
     if arguments.check:
         stale = [path for path, text in outputs.items() if not path.exists() or path.read_text() != text]
         if stale:
-            sys.exit("assemble-host: out of date: " + ", ".join(str(p.relative_to(ROOT_DIRPATH)) for p in stale))
+            sys.exit("assemble-host: out of date: " + ", ".join(str(p.relative_to(project_dirpath)) for p in stale))
         return
     for path, text in outputs.items():
         path.write_text(text)

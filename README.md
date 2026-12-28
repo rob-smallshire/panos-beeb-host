@@ -13,9 +13,10 @@ library:
 - calls 6502 routines in the host, in main memory or in a bank, with up to 123 bytes of parameters each way;
 - runs short routines sent with the call itself, without putting them anywhere in the host;
 - finds which banks are RAM, and which hold ROMs;
-- runs OSBYTE on the host itself, without the second processor's own answers.
+- runs OSBYTE on the host itself, without the second processor's own answers;
+- calls a routine in the host at each vertical sync, 50 times a second, from main memory or a bank.
 
-It puts USERV back when the program ends.
+It puts USERV, and the event vector, back when the program ends.
 
 ```c
 #include "beebhost.h"
@@ -28,32 +29,30 @@ bh_call(0x2500, parameters, 8, 2);           /* and call it */
 if (bh_ram_banks() & BH_PRIVATE_RAM) {       /* a B+: 12 KB of private RAM at &8000-&AFFF */
     bh_write_bank(BH_BANK_PRIVATE, 0xA000, more_code, sizeof more_code);
     bh_call_bank(BH_BANK_PRIVATE, 0xA000, parameters, 8, 0);
+    bh_vsync_start(BH_BANK_PRIVATE, 0xA000);  /* and call it at each vertical sync */
 }
 ```
 
 Link with `link NAME bh,PanosLib:pcc,panos,c,pas`. The interface is in [include/beebhost.h](include/beebhost.h).
 
-`beebsprites.h` builds on it: 12 by 12 pixel two-tone sprites at any pixel position, drawn by the host on the
-B+'s shadow MODE 1 screen with the screen saved under each one, and each redraw timed to keep out of the video
-beam's way. The technique, and the tank in the test, come from the game *Don't Dither!*. Eight sprites take about
-13 ms of the host's time a frame.
-
 This is early work, tested so far in emulation on a B+ and a B+ 128K. Next: allocating host memory, faster
-transfers, a MicroPython module on top, and other models of BBC Micro. The library is being shaped
-by a demonstration: sprites drawn by 6502 code in the host, moved by a MicroPython program on the 32016.
+transfers, and other models of BBC Micro. [Class Warfare](https://github.com/rob-smallshire/class-warfare), a game
+whose sprites are drawn by the host while MicroPython on the 32016 runs the game, is built on it.
 
 ## What is where
 
 | | |
 |---|---|
 | `include/beebhost.h` | the interface |
-| `include/beebsprites.h` | sprites on the B+'s shadow screen |
 | `src/` | the library; `core_code.c` is the 6502 core as data, made from `host/core.asm` |
 | `host/` | the 6502 code, for BeebAsm |
 | `tests/` | test programs, run on emulated Panos |
 | `tools/assemble-host.py` | assembles `host/` with BeebAsm and writes it as C (`--check` fails if out of date) |
 | `tools/panos-run.py` | compiles the library and tests with PCC, then links and runs each test on emulated Panos |
 | `tools/fetch-pcc.sh` | downloads a release of PCC into `tools/pcc` |
+
+Both tools take `--project DIRPATH`, to do the same for another project built on the library and laid out as this
+one is, with its own `host`, `include`, `src` and `tests`: its `src` joins the library's in the tests' links.
 
 ## Building and testing
 

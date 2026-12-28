@@ -7,6 +7,7 @@
 #include "beebhost.h"
 #include "core_code.h"
 #include "survey_code.h"
+#include "vsync_code.h"
 
 #define USERV 0x0200
 
@@ -303,4 +304,83 @@ int bh_osbyte(int a, int x, int y, int *x_out, int *y_out, int *carry_out) {
         }
     }
     return status;
+}
+
+/* The vertical sync hook: host/vsync.asm, at VSYNC_CODE_BASE */
+#define EVNTV 0x0220
+#define VSYNC_EVENT 4
+#define VSYNC_ROUTINE 2     /* offsets in host/vsync.asm: the EVNTV it replaced is at 0 */
+#define VSYNC_BANK 4
+#define VSYNC_HANDLER 5
+#define VSYNC_NO_BANK 0xFF
+
+static int vsync_now, vsync_exit_registered, vsync_event_was_enabled;
+
+int bh_vsync_start(int bank, unsigned routine) {
+    unsigned char code[VSYNC_CODE_LENGTH];
+    unsigned evntv;
+    int x, status;
+
+    status = bh_open();
+    if (status < 0) {
+        return status;
+    }
+    if (vsync_now) {
+        /* Change the routine: the handler is in place, so point it somewhere harmless between the bytes */
+        unsigned char change[3];
+        change[0] = routine & 0xff;
+        change[1] = routine >> 8;
+        change[2] = bank == BH_BANK_NONE ? VSYNC_NO_BANK : bank;
+        status = bh_set_vector(EVNTV, bh_peek(VSYNC_CODE_BASE) | bh_peek(VSYNC_CODE_BASE + 1) << 8);
+        if (status == 0) {
+            status = bh_write(VSYNC_CODE_BASE + VSYNC_ROUTINE, change, sizeof change);
+        }
+        if (status == 0) {
+            status = bh_set_vector(EVNTV, VSYNC_CODE_BASE + VSYNC_HANDLER);
+        }
+        return status;
+    }
+    evntv = bh_peek(EVNTV) | bh_peek(EVNTV + 1) << 8;
+    if (evntv == VSYNC_CODE_BASE + VSYNC_HANDLER) {
+        /* Left by a program that didn't stop: it knows what it replaced */
+        evntv = bh_peek(VSYNC_CODE_BASE) | bh_peek(VSYNC_CODE_BASE + 1) << 8;
+        status = bh_set_vector(EVNTV, evntv);
+        if (status < 0) {
+            return status;
+        }
+    }
+    memcpy(code, vsync_code, sizeof code);
+    code[0] = evntv & 0xff;
+    code[1] = evntv >> 8;
+    code[VSYNC_ROUTINE] = routine & 0xff;
+    code[VSYNC_ROUTINE + 1] = routine >> 8;
+    code[VSYNC_BANK] = bank == BH_BANK_NONE ? VSYNC_NO_BANK : bank;
+    status = bh_write(VSYNC_CODE_BASE, code, sizeof code);
+    if (status == 0) {
+        status = bh_set_vector(EVNTV, VSYNC_CODE_BASE + VSYNC_HANDLER);
+    }
+    if (status == 0) {
+        status = bh_osbyte(14, VSYNC_EVENT, 0, &x, NULL, NULL);     /* enable the event; X says if it was */
+        vsync_event_was_enabled = x != 0;
+    }
+    if (status < 0) {
+        return status;
+    }
+    vsync_now = 1;
+    if (!vsync_exit_registered) {
+        atexit(bh_vsync_stop);
+        vsync_exit_registered = 1;
+    }
+    return 0;
+}
+
+void bh_vsync_stop(void) {
+    if (!vsync_now) {
+        return;
+    }
+    vsync_now = 0;
+    if (!vsync_event_was_enabled) {
+        bh_osbyte(13, VSYNC_EVENT, 0, NULL, NULL, NULL);
+    }
+    bh_set_vector(EVNTV, bh_peek(VSYNC_CODE_BASE) | bh_peek(VSYNC_CODE_BASE + 1) << 8);
 }
