@@ -311,7 +311,8 @@ int bh_osbyte(int a, int x, int y, int *x_out, int *y_out, int *carry_out) {
 #define VSYNC_EVENT 4
 #define VSYNC_ROUTINE 2     /* offsets in host/vsync.asm: the EVNTV it replaced is at 0 */
 #define VSYNC_BANK 4
-#define VSYNC_HANDLER 5
+#define VSYNC_FIRST 5
+#define VSYNC_HANDLER 8
 #define VSYNC_NO_BANK 0xFF
 
 static int vsync_now, vsync_exit_registered, vsync_event_was_enabled;
@@ -372,6 +373,27 @@ int bh_vsync_start(int bank, unsigned routine) {
         vsync_exit_registered = 1;
     }
     return 0;
+}
+
+int bh_vsync_first(int bank, unsigned routine) {
+    unsigned char change[3];
+    int status;
+
+    if (!vsync_now) {
+        return BH_ENOTSTARTED;
+    }
+    /* The handler is in place, so point EVNTV past it while the three bytes change */
+    change[0] = routine & 0xff;
+    change[1] = routine >> 8;
+    change[2] = bank == BH_BANK_NONE ? VSYNC_NO_BANK : bank;
+    status = bh_set_vector(EVNTV, bh_peek(VSYNC_CODE_BASE) | bh_peek(VSYNC_CODE_BASE + 1) << 8);
+    if (status == 0) {
+        status = bh_write(VSYNC_CODE_BASE + VSYNC_FIRST, change, sizeof change);
+    }
+    if (status == 0) {
+        status = bh_set_vector(EVNTV, VSYNC_CODE_BASE + VSYNC_HANDLER);
+    }
+    return status;
 }
 
 void bh_vsync_stop(void) {

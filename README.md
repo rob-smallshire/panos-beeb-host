@@ -14,7 +14,8 @@ library:
 - runs short routines sent with the call itself, without putting them anywhere in the host;
 - finds which banks are RAM, and which hold ROMs;
 - runs OSBYTE on the host itself, without the second processor's own answers;
-- calls a routine in the host at each vertical sync, 50 times a second, from main memory or a bank.
+- calls a routine in the host at each vertical sync, 50 times a second, from main memory or a bank, and another
+  before it from another bank (a sideways RAM bank's, say, before the private RAM's).
 
 It puts USERV, and the event vector, back when the program ends.
 

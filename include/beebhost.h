@@ -23,6 +23,7 @@
 #define BH_EOS -1           /* Panos refused the OSWORD */
 #define BH_ECORE -2         /* the core did not answer after it was installed */
 #define BH_ELENGTH -3       /* more than BH_CALL_MAX bytes of parameters, or code too long to run */
+#define BH_ENOTSTARTED -4   /* bh_vsync_first before bh_vsync_start */
 
 #define BH_CALL_MAX 123     /* the most parameter bytes a call can send or send back */
 #define BH_RUN_MAX 126      /* the most bytes of code and its results that bh_run can send or send back */
@@ -77,9 +78,16 @@ int bh_set_vector(unsigned address, unsigned value);
  * the routine is in main memory). The routine is called from the MOS's vertical sync event, with interrupts off and
  * A, X, Y and the paged bank saved; it ends with RTS. It may enable interrupts, to let the clock and the like go on
  * while it works, but then it must cope with being called again before it returns. A handler for the event goes
- * in the host at &2500-&2532 for now, and stays until bh_vsync_stop, which also runs at exit; calling this again
+ * in the host at &2500-&254A for now, and stays until bh_vsync_stop, which also runs at exit; calling this again
  * changes the routine. 0, or a BH_E... code. */
 int bh_vsync_start(int bank, unsigned routine);
+
+/* Also call ROUTINE in the host at each vertical sync, with BANK paged in meanwhile, before the routine
+ * bh_vsync_start gave, which then gets its own bank paged in: so that, for one, code in a sideways RAM bank and code
+ * in the B+'s private RAM, both at &8000, can each have their turn. ROUTINE 0 calls nothing first again. It is
+ * called with interrupts off, as the other is, and must not enable them: it must be done before the other begins.
+ * After bh_vsync_start, which leaves nothing first; until bh_vsync_stop. 0, BH_ENOTSTARTED, or a BH_E... code. */
+int bh_vsync_first(int bank, unsigned routine);
 
 /* Stop calling the routine at each vertical sync, and put back what handled the event before. */
 void bh_vsync_stop(void);
