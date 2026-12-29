@@ -24,6 +24,7 @@
 #define SURVEY_RESULTS 18   /* what the survey sends back: see host/survey.asm */
 #define SURVEY_PRIVATE 16
 #define SURVEY_BANK_0 17
+#define SURVEY_TEST 0x8ffe  /* the byte it tries in each bank */
 
 static int open_now;
 static int exit_registered;
@@ -252,6 +253,26 @@ int bh_set_vector(unsigned address, unsigned value) {
     return bh_run(code, sizeof code, code, 0);
 }
 
+/* Whether BANK keeps a byte written at the survey's TEST: its byte there inverted, read back, and put back. The
+ * survey alone can be fooled by a bank that nothing drives: an empty socket reads whatever was last on the data bus,
+ * which on the Master is the video's last fetch, and over a blank screen bank 0 reads back its own number, 0. 1 or
+ * 0, or a BH_E... code. */
+static int bank_keeps(int bank) {
+    unsigned char was, inverse, back;
+    int status = bh_read_bank(bank, SURVEY_TEST, &was, 1);
+    if (status == 0) {
+        inverse = was ^ 0xff;
+        status = bh_write_bank(bank, SURVEY_TEST, &inverse, 1);
+    }
+    if (status == 0) {
+        status = bh_read_bank(bank, SURVEY_TEST, &back, 1);
+    }
+    if (status == 0) {
+        status = bh_write_bank(bank, SURVEY_TEST, &was, 1);
+    }
+    return status < 0 ? status : back == inverse;
+}
+
 long bh_ram_banks(void) {
     unsigned char results[SURVEY_RESULTS];
     long banks = 0;
@@ -262,7 +283,13 @@ long bh_ram_banks(void) {
     }
     for (bank = 0; bank < 16; bank++) {
         if (results[bank] == bank) {
-            banks |= 1L << bank;
+            status = bank_keeps(bank);
+            if (status < 0) {
+                return status;
+            }
+            if (status) {
+                banks |= 1L << bank;
+            }
         }
     }
     if (results[SURVEY_PRIVATE] == (results[SURVEY_BANK_0] ^ 0xff)) {

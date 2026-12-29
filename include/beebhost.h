@@ -93,7 +93,9 @@ int bh_vsync_first(int bank, unsigned routine);
 void bh_vsync_stop(void);
 
 /* Which banks are RAM: bit N for sideways bank N, and BH_PRIVATE_RAM if there is private RAM. It tries a byte in
- * each bank, &8FFE, and puts it back, with interrupts off meanwhile. A bank seen again as another (on a machine that
+ * each bank, &8FFE, and puts it back, with interrupts off meanwhile; then, in each bank that passed, writes that
+ * byte inverted, reads it back and puts it back, so that an empty socket, which reads whatever was last on the bus
+ * (on the Master, the video's last fetch), isn't taken for RAM. A bank seen again as another (on a machine that
  * decodes fewer than 16 banks) counts once, as the highest. RAM that holds a ROM's image counts too, and so does
  * RAM that something else is using; bh_bank_has_rom tells of the first. A BH_E... code if it can't tell. */
 long bh_ram_banks(void);
