@@ -25,7 +25,19 @@
 #define BH_ELENGTH -3       /* more than BH_CALL_MAX bytes of parameters, or code too long to run */
 #define BH_ENOTSTARTED -4   /* bh_vsync_first before bh_vsync_start */
 
-#define BH_CALL_MAX 123     /* the most parameter bytes a call can send or send back */
+/* Page 1. The Tube host puts an OSWORD's block at &0128, in page 1, below the 6502's stack, which grows down from
+ * &01FF. An interrupt that pushes the stack below the block's end overwrites its last bytes. The core is entered with
+ * interrupts off and leaves them so (seen in emulation on a Master 128), but a routine called through bh_call_bank
+ * that turns them on while it still reads its block is exposed, and the Tube host's transfer of the block may be too
+ * (thought to run with interrupts on; not yet seen). A vertical sync routine that turns interrupts on, as a game's
+ * drawing does, nests interrupts in it, and the stack goes deep: Class Warfare's, with its music, took it to &0186 in
+ * emulation. So a call's block stops at &0175: 5 bytes of header and BH_CALL_MAX bytes of parameters. It was 123
+ * bytes, to &01A7, and the game's targets routine, reading its block with interrupts on, drew bullets from stack
+ * bytes into its own code (Class Warfare's issue #1).
+ *
+ * bh_run's block is longer, to &01A7 at BH_RUN_MAX, for the bank survey (bh_ram_banks), whose results come back at
+ * &0196 onwards: run it only while no such routine is running, before bh_vsync_start or after bh_vsync_stop. */
+#define BH_CALL_MAX 73      /* the most parameter bytes a call can send or send back: its block ends at &0175 */
 #define BH_RUN_MAX 126      /* the most bytes of code and its results that bh_run can send or send back */
 
 #define BH_BANK_NONE (-1)       /* whatever is paged in */
@@ -43,7 +55,7 @@ void bh_close(void);
 int bh_peek(unsigned address);
 int bh_poke(unsigned address, int value);
 
-/* Bytes of host memory, through the core, 123 a call, with BANK paged in meanwhile. 0, or a BH_E... code. */
+/* Bytes of host memory, through the core, BH_CALL_MAX a call, with BANK paged in meanwhile. 0, or a BH_E... code. */
 int bh_write_bank(int bank, unsigned address, const void *data, unsigned length);
 int bh_read_bank(int bank, unsigned address, void *data, unsigned length);
 

@@ -8,9 +8,10 @@ The library installs a small core of 6502 code in the host, in page &0A. The cor
 through the host's USERV, and passes any other user OSWORD on to whatever handled it before. Through the core the
 library:
 
-- reads and writes host memory, 123 bytes a call: about 25 KB/s at 6 MHz;
+- reads and writes host memory, 73 bytes a call: about 24 KB/s at 6 MHz;
 - does the same in a sideways RAM bank, or the private RAM of the B+, paged in for the call and out after;
-- calls 6502 routines in the host, in main memory or in a bank, with up to 123 bytes of parameters each way;
+- calls 6502 routines in the host, in main memory or in a bank, with up to 73 bytes of parameters each way (the block must keep clear of the
+  stack in page 1: see `BH_CALL_MAX` in [include/beebhost.h](include/beebhost.h));
 - runs short routines sent with the call itself, without putting them anywhere in the host;
 - finds which banks are RAM, and which hold ROMs;
 - runs OSBYTE on the host itself, without the second processor's own answers;

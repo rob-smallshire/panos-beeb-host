@@ -67,12 +67,12 @@ int main(void) {
 
     check(bh_write(oshwm + 0x1000, sum_code, SUM_CODE_LENGTH) == 0, "the sum routine written");
     sum = 0;
-    for (i = 0; i < 100; i++) {
+    for (i = 0; i < BH_CALL_MAX; i++) {
         parameters[i] = i;
         sum += i;
     }
-    check(bh_call(oshwm + 0x1000, parameters, 100, 2) == 0, "bh_call");
-    check((parameters[0] | parameters[1] << 8) == sum, "the routine's sum of 0 to 99");
+    check(bh_call(oshwm + 0x1000, parameters, BH_CALL_MAX, 2) == 0, "bh_call");
+    check((parameters[0] | parameters[1] << 8) == sum, "the routine's sum of its parameters");
     printf("     sum %u, expected %u\n", parameters[0] | parameters[1] << 8, sum);
     check(bh_call(oshwm + 0x1000, parameters, BH_CALL_MAX, 2) == 0, "a call of BH_CALL_MAX bytes");
     check(bh_call(oshwm + 0x1000, parameters, BH_CALL_MAX + 1, 2) == BH_ELENGTH, "too long a call is refused");
